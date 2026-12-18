@@ -60,6 +60,9 @@ def wakeup_command() -> None:
 
         $ nakama_kun wakeup
     """
+    from nakama_kun.cli.workspace_cmd import apply_default_workspace
+
+    apply_default_workspace()
     config = get_default_config()
 
     # Preload RAG models on application startup

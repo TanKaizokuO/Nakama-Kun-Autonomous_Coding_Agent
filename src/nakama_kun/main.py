@@ -29,6 +29,7 @@ from nakama_kun.cli.commands import (
     rag_app,
     wakeup_command,
     web_command,
+    workspace_app,
 )
 from nakama_kun.cli.list_dir import list_directory
 
@@ -78,6 +79,7 @@ app.command(
 app.add_typer(memory_app, name="memory")
 app.add_typer(rag_app, name="rag")
 app.add_typer(mcp_app, name="mcp")
+app.add_typer(workspace_app, name="workspace")
 app.command(
     name="web",
     help="Launch the browser-based graphical web interface.",
