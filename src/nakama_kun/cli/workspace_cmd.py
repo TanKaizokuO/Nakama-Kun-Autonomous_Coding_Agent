@@ -56,7 +56,10 @@ def add_workspace(
 
 @workspace_app.command("list", help="List registered workspaces.")
 def list_workspaces() -> None:
-    registry = WorkspaceRegistry.load()
+    try:
+        registry = WorkspaceRegistry.load()
+    except WorkspaceRegistryError as exc:
+        raise _fail(exc) from exc
     if not registry.roots:
         _console.print("No workspaces registered. Add one with 'workspace add <name> <path>'.")
         return

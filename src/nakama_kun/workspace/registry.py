@@ -42,7 +42,12 @@ class WorkspaceRegistry:
         target = path or registry_path()
         if not target.exists():
             return cls(path=target)
-        data = json.loads(target.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise WorkspaceRegistryError(f"Corrupt workspace registry {target}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise WorkspaceRegistryError(f"Corrupt workspace registry {target}: not a JSON object.")
         return cls(
             path=target,
             roots=dict(data.get("workspaces", {})),
@@ -77,12 +82,13 @@ class WorkspaceRegistry:
         self.save()
 
     def use(self, name: str) -> Path:
-        """Make ``name`` the default workspace."""
+        """Make ``name`` the default workspace; the default changes only if its directory exists."""
         if name not in self.roots:
             raise WorkspaceRegistryError(f"Unknown workspace '{name}'.")
+        resolved = _existing_dir(self.roots[name])
         self.default = name
         self.save()
-        return _existing_dir(self.roots[name])
+        return resolved
 
     def default_root(self) -> Path | None:
         """Directory of the default workspace, or ``None`` when none is set."""
