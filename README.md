@@ -218,6 +218,11 @@ uv run nakama_kun rag --help
 # Manage MCP server connections
 uv run nakama_kun mcp --help
 
+# Switch between project roots (wakeup and web start in the default one)
+uv run nakama_kun workspace add api ~/code/api
+uv run nakama_kun workspace use api
+uv run nakama_kun workspace list
+
 # Analyze workspace structure
 uv run nakama_kun explain
 
@@ -465,8 +470,8 @@ Either way the final report says the task is not complete and lists the usage. T
 - [x] **Phase 13: RAG Subsystem** (Document indexing, vector store, embedding search, and context retrieval).
 - [x] **Phase 14: Voice Mode** (Whisper STT + ElevenLabs TTS hands-free interface routing to Ask/Plan/Agent workflows).
 - [x] **Phase 15: Web Interface** (FastAPI/Uvicorn browser dashboard with session token authentication).
-- [ ] **Phase 16: Streaming Agent Responses** (Real-time token streaming to both TUI and Web UI).
-- [ ] **Phase 17: Multi-Workspace Support** (Manage and switch between multiple project roots).
+- [x] **Phase 16: Streaming Agent Responses** (Real-time token streaming to both TUI and Web UI).
+- [x] **Phase 17: Multi-Workspace Support** (Manage and switch between multiple project roots).
 
 ---
 
