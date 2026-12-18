@@ -35,6 +35,7 @@ from nakama_kun.cli.mcp_cmd import mcp_app
 from nakama_kun.cli.memory_cmd import memory_app
 from nakama_kun.cli.rag_cmd import rag_app
 from nakama_kun.cli.wakeup import wakeup_command
+from nakama_kun.cli.workspace_cmd import workspace_app
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -46,6 +47,7 @@ __all__ = [
     "memory_app",
     "rag_app",
     "mcp_app",
+    "workspace_app",
     "web_command",
     # Phase 3+: add agent_command, plan_command, ask_command here
 ]
@@ -114,7 +116,10 @@ def web_command(
     ),
 ) -> None:
     """Launch the Web Interface dashboard for Nakama-kun."""
+    from nakama_kun.cli.workspace_cmd import apply_default_workspace
     from nakama_kun.web import run_web_server
+
+    apply_default_workspace()
     run_web_server(
         host=host, port=port, ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile
     )

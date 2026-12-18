@@ -43,6 +43,7 @@ from nakama_kun.ai.exceptions import (
 )
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.services.chat_service import ChatService
+from nakama_kun.ai.token_stream import token_sink
 from nakama_kun.core.constants import APP_VERSION, Colours, NavSignal
 from nakama_kun.modes.base import BaseMode
 from nakama_kun.tools import ToolRegistry, ToolRouter, build_default_registry
@@ -653,6 +654,12 @@ class AgentMode(BaseMode):
                 padding=(0, 1),
             )
 
+        # Final-report commentary streams here while the live screen is up.
+        commentary_stream: list[str] = []
+
+        async def _show_commentary_token(token: str) -> None:
+            commentary_stream.append(token)
+
         def _generate_renderable() -> Layout:
             snap = telemetry.get_snapshot()
             lay = _make_layout()
@@ -661,7 +668,16 @@ class AgentMode(BaseMode):
             lay["active_agent"].update(_build_active_agent_panel(snap))
             lay["telemetry"].update(_build_telemetry_cards_panel(snap))
             lay["evidence"].update(_build_evidence_panel(snap))
-            lay["timeline"].update(_build_timeline_panel())
+            if commentary_stream:
+                lay["timeline"].update(
+                    Panel(
+                        Text("".join(commentary_stream)[-4000:]),
+                        title="Final report (streaming)",
+                        border_style=Colours.AGENT,
+                    )
+                )
+            else:
+                lay["timeline"].update(_build_timeline_panel())
             lay["logs"].update(_build_log_drawer())
             return lay
 
@@ -722,7 +738,7 @@ class AgentMode(BaseMode):
                     screen=True,
                     auto_refresh=True,
                     refresh_per_second=4,
-                ) as live:
+                ) as live, token_sink(_show_commentary_token):
                     try:
                         async for update in graph.astream(
                             initial_state, config=config, stream_mode="updates"

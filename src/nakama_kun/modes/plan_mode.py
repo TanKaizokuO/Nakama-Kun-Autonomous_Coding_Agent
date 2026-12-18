@@ -3,6 +3,7 @@ from typing import Any
 
 import questionary
 from rich.console import Group
+from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
@@ -17,10 +18,23 @@ from nakama_kun.ai.exceptions import (
 from nakama_kun.ai.models.plan import Plan
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.token_stream import TokenSink, token_sink
 from nakama_kun.core.constants import APP_VERSION, Colours, NavSignal
 from nakama_kun.modes.base import BaseMode
 from nakama_kun.ui.console import console
 from nakama_kun.ui.menus import _MENU_STYLE
+
+
+def _live_token_sink(live: Live) -> TokenSink:
+    """Return a sink that redraws ``live`` with the text streamed so far."""
+    streamed: list[str] = []
+
+    async def _show_token(token: str) -> None:
+        streamed.append(token)
+        live.update(Text("".join(streamed)))
+        live.refresh()
+
+    return _show_token
 
 
 class PlanMode(BaseMode):
@@ -103,7 +117,13 @@ class PlanMode(BaseMode):
                     )
                     console.print("[italic dim]Thinking...[/italic dim]")
 
-                    plan, raw_text = await self._planner_service.plan(user_msg)
+                    # Stream the model reply into a transient panel; the structured
+                    # plan replaces it once generation has finished.
+                    with (
+                        Live(Text(""), auto_refresh=False, transient=True) as live,
+                        token_sink(_live_token_sink(live)),
+                    ):
+                        plan, raw_text = await self._planner_service.plan(user_msg)
 
                     if plan is not None:
                         self._render_plan(plan)

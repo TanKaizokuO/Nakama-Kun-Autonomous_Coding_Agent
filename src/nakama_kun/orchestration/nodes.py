@@ -12,6 +12,7 @@ from nakama_kun.ai.prompts.system_prompt import (
 )
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.token_stream import complete_text
 from nakama_kun.orchestration.evidence import (
     build_evidence_snapshot,
     build_evidence_store,
@@ -1695,8 +1696,7 @@ def make_final_response_node(
 
         commentary: str | None
         try:
-            response = await chat_service.provider.generate(messages)
-            commentary = response.content or None
+            commentary = await complete_text(chat_service.provider, messages) or None
         except Exception as exc:
             logger.error(
                 f"[LangGraph] Final Response Node: LLM call failed ({exc}); reporting evidence only."
