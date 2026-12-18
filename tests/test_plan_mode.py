@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -145,7 +146,13 @@ class TestPlanMode:
         chat_service.provider = MagicMock()
         chat_service.provider.settings = MagicMock()
         chat_service.provider.settings.openrouter_model = "test-model"
-        chat_service.provider.generate = AsyncMock(side_effect=responses)
+        pending = list(responses)
+
+        async def _stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[str]:
+            yield pending.pop(0).content
+
+        chat_service.provider.generate = AsyncMock(side_effect=lambda *_a, **_k: pending.pop(0))
+        chat_service.provider.generate_stream = _stream
         return chat_service
 
     @patch("questionary.text")

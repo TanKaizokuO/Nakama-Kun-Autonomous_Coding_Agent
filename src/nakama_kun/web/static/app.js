@@ -145,7 +145,12 @@ function handleWebSocketMessage(data) {
       break;
       
     case 'plan':
-      // Plan Mode structured response
+      // Plan Mode structured response; replaces the streamed raw reply
+      if (activeAgentMessageElement) {
+        activeAgentMessageElement.parentElement.remove();
+        activeAgentMessageElement = null;
+        activeAgentMessageText = '';
+      }
       renderPlanCard(data);
       scrollChatToBottom();
       break;
@@ -166,7 +171,13 @@ function handleWebSocketMessage(data) {
       break;
       
     case 'done':
-      // Complete notification
+      // Complete notification; the server's final report is authoritative
+      if (data.final_response) {
+        if (!activeAgentMessageElement) {
+          activeAgentMessageElement = createChatBubble('assistant', '🤖');
+        }
+        activeAgentMessageElement.innerHTML = formatMarkdown(data.final_response);
+      }
       if (activeAgentMessageElement) {
         activeAgentMessageElement.parentElement.classList.remove('loading');
       }

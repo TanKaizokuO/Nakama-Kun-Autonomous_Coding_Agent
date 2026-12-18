@@ -21,6 +21,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from nakama_kun.ai.models.message import Message
+from nakama_kun.ai.token_stream import token_sink
 from nakama_kun.mcp.manager import MCPManager
 from nakama_kun.orchestration.nodes import RESEARCH_THRESHOLD
 from nakama_kun.orchestration.workflow import build_agent_graph
@@ -412,8 +413,12 @@ async def run_web_plan_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
             except Exception:
                 pass
 
+            async def send_token(token: str) -> None:
+                await websocket.send_json({"type": "token", "content": token})
+
             await websocket.send_json({"type": "agent_node", "node": "planning", "status": "running"})
-            plan, raw_text = await ctx.planner_service.plan(text)
+            with token_sink(send_token):
+                plan, raw_text = await ctx.planner_service.plan(text)
             
             # Save to database
             if conv_id:
@@ -460,6 +465,13 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
 
     with contextlib.suppress(Exception):
         ctx.memory_repo.save_task_metadata(task_id, text, "running")
+
+    async def send_token(token: str) -> None:
+        await websocket.send_json({"type": "token", "content": token})
+
+    # Final-report commentary streams to the socket for the whole run.
+    sink_scope = contextlib.ExitStack()
+    sink_scope.enter_context(token_sink(send_token))
 
     mcp_manager = MCPManager(workspace_root=ctx.workspace_root, approval_provider=ctx.approval_provider)
     
@@ -530,6 +542,7 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
 
             # Keep socket posted on each step of the LangGraph execution
             last_node = None
+            final_answer: str | None = None
             async for update in graph.astream(initial_state, config=config, stream_mode="updates"):
                 # Format update: e.g. {"node_name": state_changes}
                 node_name = list(update.keys())[0]
@@ -540,6 +553,8 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
                     
                 last_node = node_name
                 await websocket.send_json({"type": "agent_node", "node": node_name, "status": "running"})
+                if node_data.get("final_response"):
+                    final_answer = node_data["final_response"]
                 
                 # Send latest logs or tool call results
                 if "tool_results" in node_data and node_data["tool_results"]:
@@ -553,10 +568,7 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
             if last_node:
                 await websocket.send_json({"type": "agent_node", "node": last_node, "status": "completed"})
 
-            # Retrieve final response from memory/state
-            # Since state values accumulate, we read from memory repo
-            final_state = await graph.ainvoke(initial_state, config=config)
-            final_answer = final_state.get("final_response") or "Task completed."
+            final_answer = final_answer or "Task completed."
             
             with contextlib.suppress(Exception):
                 ctx.memory_repo.save_task_metadata(task_id, text, "done")
@@ -568,6 +580,7 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
             ctx.memory_repo.save_task_metadata(task_id, text, "failed")
         await websocket.send_json({"type": "error", "message": f"Agent loop error: {e}"})
     finally:
+        sink_scope.close()
         await mcp_manager.disconnect_all()
 
 

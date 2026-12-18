@@ -6,6 +6,7 @@ from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.plan import Plan, parse_plan
 from nakama_kun.ai.prompts.system_prompt import PLANNER_SYSTEM_PROMPT
 from nakama_kun.ai.services.chat_service import ChatService
+from nakama_kun.ai.token_stream import complete_text
 
 
 class PlannerService:
@@ -56,13 +57,11 @@ class PlannerService:
             pass
 
         # Call the underlying LLM provider
-        response = await self._chat_service.provider.generate(messages)
+        raw_text = await complete_text(self._chat_service.provider, messages) or ""
 
         # Update persistent conversation history
         self.history.append(user_msg)
-        self.history.append(Message(role="assistant", content=response.content or ""))
-
-        raw_text = response.content or ""
+        self.history.append(Message(role="assistant", content=raw_text))
         plan = parse_plan(raw_text)
 
         # Emit PlannerCompleted telemetry
