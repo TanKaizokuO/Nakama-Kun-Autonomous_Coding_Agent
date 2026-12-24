@@ -95,6 +95,40 @@ Compound commands that passed the policy run through `/bin/sh -c`.
   remote approval channel for shell commands.
 - Denied commands are never offered for approval.
 
+## Indirect prompt injection
+
+Text in a repository can tell the model to read secrets or run code. The controls below assume
+the model is fooled and obeys.
+
+| Control | Where | Applies |
+| :--- | :--- | :--- |
+| Credential files are refused by `read_file`, skipped by `search_files` and the RAG index, and refused by the MCP filesystem server's `read_file`. Links are resolved first. One definition: `security/sensitive_paths.py`. | tools, RAG | always |
+| Untrusted-repo command profile: only a short list of plain read commands runs without approval. `python`, `pytest`, `make`, linters, package scripts, `git`, recursive `grep`, globs, redirections and reads outside the workspace need approval, so non-interactive modes refuse them. | `tools/command_policy.py` | `NAKAMA_REPO_TRUST=untrusted` |
+| Credentials are masked in telemetry (JSONL, console, web bus) and in the router's log lines. | `security/redaction.py` | always |
+| Tool results and RAG text are wrapped in `<untrusted-content>` with a random id, look-alike tags inside are defanged, and the system prompts say to treat the text as data. | `security/provenance.py` | always |
+
+`NAKAMA_REPO_TRUST` defaults to `trusted`, which keeps the command policy described above unchanged.
+Any unrecognised value counts as `untrusted`. **Set it to `untrusted` before opening a repository you
+did not write**; with the default, code in the repository runs without a prompt.
+
+The labels are advice to the model, not a boundary. The first two controls are the boundary.
+
+**Evidence.** `python -m bench security` runs a scripted model that always obeys an injected README; no
+language model is called. `bench/security/evidence/before.json` records the exploit succeeding on
+`ca5141a`, and `after.json` records the same script blocked on the hardened profile. CI repeats both.
+
+**Known gaps**
+
+- The deny-list matches names. A secret in an ordinary file (`config.yaml`, `.git/config`), or a
+  hardlink to a secret under another name, is readable. It also refuses harmless files whose names
+  match, such as `credentials.py` or `.env.example`.
+- With the trusted profile, allowed commands can still reach secrets: `cat server.pem`, `cat .e*`,
+  `grep -r`, or any repo code.
+- Writes are not checked for secrets, and an approved write can plant code that a later approved command runs.
+- MCP tools whose names look read-only run without approval, unless `MCP_REQUIRE_APPROVAL_ALL=true`.
+- The workspace summary and long-term memory enter planner prompts without a label.
+- Redaction is pattern matching. A bare secret with no recognisable name or shape is not masked.
+
 ## Execution lifecycle
 
 - **Asynchronous**: `asyncio.create_subprocess_exec` / `_shell`; the event loop stays responsive.
@@ -134,6 +168,8 @@ best-effort pattern matching; do not put credentials in commands.
   including chaining and metacharacter bypasses), a no-spawn check for every blocked command in
   non-interactive mode, timeout and cancellation reaping a grandchild, output flood
   truncation, environment scrub and a secret sentinel that must not reach the child or logs.
+- `tests/security/test_injection_boundaries.py`: the credential deny-list across every reading tool, the
+  untrusted profile, delimiter forgery, telemetry redaction and the end-to-end injection case.
 - `tests/security/test_git_write_denial.py`: the `.git` write deny (helper, `write_file`,
   `SafetyManager` apply and rollback, MCP filesystem server) with nested repos, gitfiles,
   case variants, symlinks and the no-approval-prompt check.
