@@ -5,6 +5,10 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from nakama_kun.security.sensitive_paths import (
+    SECRET_PATH_ERROR,
+    is_secret_path,
+)
 from nakama_kun.tools.interfaces import BaseTool, ToolResult
 from nakama_kun.tools.safety import assert_within_workspace
 
@@ -15,7 +19,8 @@ class ReadFileTool(BaseTool):
     name = "read_file"
     description = (
         "Read the full text content of a file at the given path. "
-        "The path must be relative to or within the workspace root."
+        "The path must be relative to or within the workspace root. "
+        "Credential files (.env, keys, secrets) are refused."
     )
     parameters: dict[str, Any] = {
         "type": "object",
@@ -38,6 +43,8 @@ class ReadFileTool(BaseTool):
             return ToolResult(success=False, error="'path' argument is required.")
         try:
             safe_path = assert_within_workspace(path, self._workspace_root)
+            if is_secret_path(path, self._workspace_root):
+                return ToolResult(success=False, error=SECRET_PATH_ERROR)
             if not safe_path.is_file():
                 return ToolResult(
                     success=False, error=f"'{safe_path}' is not a file or does not exist."

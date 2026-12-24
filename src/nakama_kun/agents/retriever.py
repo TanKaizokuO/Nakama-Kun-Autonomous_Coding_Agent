@@ -9,6 +9,7 @@ from nakama_kun.agents.models import RetrievalPackage, parse_retrieval_package
 from nakama_kun.ai.models.message import Message
 from nakama_kun.rag import get_retriever
 from nakama_kun.rag.retriever import RepositoryKnowledgeService
+from nakama_kun.security.provenance import wrap_untrusted
 
 
 class RetrieverAgent(BaseAgent):
@@ -74,7 +75,7 @@ class RetrieverAgent(BaseAgent):
         user_prompt = (
             f"Goal: {goal}\n"
             f"Workspace Context: {workspace_context}\n\n"
-            f"### Candidate Retrieval Chunks:\n{candidates_str}\n"
+            f"### Candidate Retrieval Chunks:\n{wrap_untrusted(candidates_str, 'rag')}\n"
             "Please analyze the candidates and dependencies, select the most relevant files/documentation, "
             "and produce a structured RetrievalPackage JSON with 'retrieved_files', 'summaries', 'citations', and 'relevance_scores'."
         )

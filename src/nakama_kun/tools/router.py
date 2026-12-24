@@ -24,6 +24,7 @@ from nakama_kun.orchestration.evidence import (
     make_write_snapshot,
 )
 from nakama_kun.orchestration.goal_satisfaction import is_retrieval_task
+from nakama_kun.security.redaction import redact_text, redact_value
 from nakama_kun.tools.command_policy import redact_command
 from nakama_kun.tools.interfaces import ToolResult
 from nakama_kun.tools.registry import ToolRegistry
@@ -239,9 +240,9 @@ class ToolRouter:
             except Exception as e:
                 resolved_path = f"Error resolving path: {e}"
 
-        log_args = parsed_args
+        log_args = redact_value(parsed_args)
         if name == "run_command" and isinstance(parsed_args.get("cmd"), str):
-            log_args = {**parsed_args, "cmd": redact_command(parsed_args["cmd"])}
+            log_args = {**log_args, "cmd": redact_command(log_args["cmd"])}
         logger.info(
             f"Requested tool: {name}\n"
             f"Resolved tool: {tool.__class__.__name__}\n"
@@ -310,7 +311,8 @@ class ToolRouter:
         if not result.success and exception_info == "None":
             exception_info = result.error or "Unknown error"
         
-        payload_info = result.output if result.success else "None"
+        payload_info = redact_text(result.output or "") if result.success else "None"
+        exception_info = redact_text(exception_info)
 
         logger.info(
             f"Success/Failure: {success_status}\n"

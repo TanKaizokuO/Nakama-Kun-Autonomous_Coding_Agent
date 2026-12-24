@@ -30,8 +30,10 @@ from loguru import logger
 
 from nakama_kun.tools.command_policy import (
     CommandApprover,
+    CommandProfile,
     Verdict,
     classify_command,
+    profile_from_env,
     redact_command,
 )
 from nakama_kun.tools.exceptions import CommandTimeoutError
@@ -196,7 +198,9 @@ class RunCommandTool(BaseTool):
         approver: CommandApprover | None = None,
         max_output_bytes: int = _MAX_OUTPUT_BYTES,
         env_allow: Iterable[str] = (),
+        profile: CommandProfile | None = None,
     ) -> None:
+        self._profile = profile  # None → NAKAMA_REPO_TRUST decides
         self._cwd = cwd  # None → inherited from the calling process
         self._approver = approver  # None → non-interactive: approval means denial
         self._max_output_bytes = max_output_bytes
@@ -216,7 +220,7 @@ class RunCommandTool(BaseTool):
             return ToolResult(success=False, error="'cmd' argument is required.")
 
         root = self._cwd or os.getcwd()
-        decision = classify_command(cmd, root)
+        decision = classify_command(cmd, root, self._profile or profile_from_env())
         safe_cmd = redact_command(cmd)
         if decision.verdict is Verdict.DENY:
             logger.warning(f"run_command denied by policy ({decision.reason}): {safe_cmd}")

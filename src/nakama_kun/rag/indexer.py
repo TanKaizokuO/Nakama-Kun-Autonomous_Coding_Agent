@@ -16,6 +16,7 @@ from nakama_kun.rag.vector_store import (
     IndexedDocument,
     VectorStore,
 )
+from nakama_kun.security.sensitive_paths import is_secret_path
 from nakama_kun.workspace.analyzer import WorkspaceAnalyzer
 from nakama_kun.workspace.scanner import DirectoryScanner
 
@@ -459,19 +460,11 @@ class Indexer:
 
     def is_secret_file(self, file_path_rel: str) -> bool:
         """Heuristic check to prevent indexing environment configs and secret keys."""
-        parts = [p.lower() for p in Path(file_path_rel).parts]
-        name = Path(file_path_rel).name.lower()
-
-        if any(k in parts for k in ["secrets", "keys", "credentials", ".agents"]):
+        if is_secret_path(file_path_rel, self.workspace_root):
             return True
-
-        if Path(file_path_rel).suffix.lower() in [".pem", ".key", ".p12", ".db", ".lock"]:
-            return True
-
-        if any(k in name for k in ["secret", "credential", "private", "id_rsa"]):
-            return True
-
-        return bool(name.startswith(".env"))
+        # Not secrets, but not worth indexing either.
+        path = Path(file_path_rel)
+        return ".agents" in [p.lower() for p in path.parts] or path.suffix.lower() in {".db", ".lock"}
 
     def _collect_all_sources(self) -> list[dict[str, Any]]:
         """Scans the physical workspace and queries database memory events to build active sources list."""

@@ -16,6 +16,10 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from nakama_kun.security.sensitive_paths import (
+    SECRET_PATH_ERROR,
+    is_secret_path,
+)
 from nakama_kun.tools.exceptions import PathEscapeError
 from nakama_kun.tools.safety import assert_writable_path, is_within_workspace
 
@@ -67,7 +71,13 @@ def read_file(path: str) -> str:
     Usage: Retrieve the contents of a file as a string.
     """
     try:
-        with open(_confine(path), encoding="utf-8") as f:
+        resolved = _confine(path)
+        for root in _allowed_roots():
+            if _in_roots(resolved, [root]) and (
+                is_secret_path(path, root) or is_secret_path(resolved, root)
+            ):
+                return f"ERROR: {SECRET_PATH_ERROR}"
+        with open(resolved, encoding="utf-8") as f:
             return f.read()
     except Exception as e:
         return f"ERROR: Failed to read file: {e}"

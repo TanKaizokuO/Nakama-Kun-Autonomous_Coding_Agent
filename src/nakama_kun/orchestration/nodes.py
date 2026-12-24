@@ -31,6 +31,7 @@ from nakama_kun.orchestration.task_classifier import (
     classify_task,
 )
 from nakama_kun.orchestration.verification import VerificationLayer
+from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools import ToolRegistry, ToolRouter
 from nakama_kun.tools.interfaces import ToolResult
 
@@ -203,13 +204,14 @@ def _render_tool_observation(
     content: str,
     error: str | None = None,
 ) -> str:
+    source = f"tool:{name}"
     if success:
-        return content
+        return wrap_untrusted(content, source)
 
     reason = error or content.removeprefix("ERROR: ").strip() or "unknown error"
     details = []
     if content and content != reason and content != f"ERROR: {reason}":
-        details = ["", "Tool Output:", content]
+        details = ["", "Tool Output:", wrap_untrusted(content, source)]
 
     return "\n".join(
         [
@@ -217,7 +219,7 @@ def _render_tool_observation(
             "Status: FAILED",
             "",
             "Reason:",
-            reason,
+            wrap_untrusted(reason, source),
             *details,
             "",
             "Replanning Required:",
@@ -1657,7 +1659,7 @@ def make_final_response_node(
                     "### RETRIEVED EVIDENCE\n"
                     "The following information was collected by the agent's tools.\n"
                     "Cite this evidence verbatim when answering the user's question.\n\n"
-                    + evidence_block
+                    + wrap_untrusted(evidence_block, "recorded tool output")
                 )
             else:
                 retrieval_section = (
