@@ -22,7 +22,7 @@ live benchmark.
 | `python -m bench validate` | Validate the manifest (24 cases: 8 retrieval, 8 edit, 4 recovery, 4 fault). |
 | `python -m bench build-replay [--check]` | Regenerate `bench/replay/*.json` from `bench/scripts.py`; `--check` fails if they are stale. |
 | `python -m bench report [--format markdown]` | Render `bench/RESULTS.md` from the baseline `result.json`. |
-| `python -m bench live --revision <rev> --model <id> --repeats N --max-usd X` | Paid live run via OpenRouter (owner-run; see below). |
+| `python -m bench live --revision <rev> [--provider P] --model <id> --repeats N --max-usd X` | Live run against a real model (paid providers are owner-run; see below). |
 | `python -m bench report --format markdown --live [DIR ...]` | Render `bench/RESULTS.md` from frozen live ledgers. |
 
 Reproduce the published numbers: run the first command above with `--out bench/results/08cb770`, then
@@ -110,10 +110,10 @@ from `git archive`, with the baseline adapter (`bench/adapter.py`), because that
 runner build the same initial state and score the same cases identically. If fixtures, oracles or replay files
 change, recapture the baseline (a test compares `fixtures_sha256`).
 
-## Live runs (owner-run, paid)
+## Live runs
 
-Live mode runs the same cases, fixtures, oracles, scorer and sandbox against a real model through OpenRouter. It
-makes paid calls, so the owner starts it; it is not part of CI (the tests use a fake HTTP transport).
+Live mode runs the same cases, fixtures, oracles, scorer and sandbox against a real model. Runs against a paid
+provider cost money, so the owner starts them; live mode is not part of CI (the tests use a fake HTTP transport).
 
 ```bash
 uv run python -m bench live --revision <sha|current> --model anthropic/claude-haiku-5.5 --repeats 3 \
@@ -121,17 +121,44 @@ uv run python -m bench live --revision <sha|current> --model anthropic/claude-ha
 uv run python -m bench report --format markdown --live            # every run under results/live/
 ```
 
-- **Preflight, fail-closed, before any paid call.** `OPENROUTER_API_KEY` must be in the environment or in the
-  repo's (or main checkout's) `.env`; it is never printed or written. The model id must be in OpenRouter's public
-  `/models` list (a free GET) and must support tools and the pinned reasoning effort; otherwise the run stops and
-  lists the closest ids. `--max-usd` is required. Its pricing, settings, revision, fixtures and hardware are pinned
-  into every ledger's header. An existing output directory is never overwritten.
+A local model needs no key, prices or cap (start Ollama and pull the model first):
+
+```bash
+uv run python -m bench live --revision current --provider ollama --model llama3.1 --repeats 1 \
+    --cases retr-single-fact --out bench/results/live/ollama-smoke
+uv run python -m bench report --format markdown --live bench/results/live/ollama-smoke --allow-subset \
+    --out /tmp/ollama-results.md
+```
+
+Another OpenAI-compatible provider with a public price of $0.15 in and $0.60 out per million tokens:
+
+```bash
+LLM_PROVIDER=openai LLM_API_KEY=... uv run python -m bench live --revision current --model <id> \
+    --repeats 1 --price-in 0.15 --price-out 0.60 --max-usd 1
+```
+
+- **Provider.** `LLM_PROVIDER` (default `openrouter`), `LLM_BASE_URL` and `LLM_API_KEY` are read as the app reads
+  them, from the environment or the repo's (or main checkout's) `.env`, or from `--env-file`. `--provider`
+  overrides `LLM_PROVIDER`; naming a provider other than the configured one ignores `LLM_API_KEY` and
+  `LLM_BASE_URL`, which belong to that one, so a key is never sent elsewhere. Only OpenAI-compatible providers
+  are supported; `anthropic` is refused. The header records the provider, the base URL without userinfo or query,
+  and where the prices came from.
+- **Prices and cap.** OpenRouter prices come from its model list and `--max-usd` is required. Every other
+  provider needs `--price-in` and `--price-out` (USD per million tokens) and `--max-usd`. `ollama`, `vllm` and
+  `lmstudio` default to 0, and `--max-usd` is optional while both prices are 0.
+- **Preflight, fail-closed, before any model call.** A provider that requires a key stops without one; the key is
+  never printed or written. On OpenRouter the model id must be in the public `/models` list (a free GET) and must
+  support tools and the pinned reasoning effort; otherwise the run stops and lists the closest ids. Other
+  providers are not asked for a model list. Pricing, settings, revision, fixtures and hardware are pinned into
+  every ledger's header. An existing output directory is never overwritten.
 - **Isolation.** The worker keeps the replay sandbox (scrubbed environment, socket guard, network namespace) and
   never holds the key. Its provider (`bench/live_provider.py`) sends each request over a Unix socket to a relay in
-  the parent (`bench/live.py`), which adds the model id and pinned settings
-  (`reasoning.effort`, `max_tokens` = min(16384, the app's own per-call cap where the revision has one),
-  `usage.include`, no provider fallbacks) and is the only code that reaches the network, only `openrouter.ai`.
-  The production provider abstraction is unchanged; message conversion reuses the app's `to_openai_messages`.
+  the parent (`bench/live.py`), which adds the model id and pinned settings and is the only code that reaches the
+  network, only the provider's base URL. The output cap is min(16384, the app's own per-call cap where the
+  revision has one), sent as `max_tokens` (`max_completion_tokens` for `openai`). On OpenRouter only, the relay
+  also sends `reasoning.effort`, `usage.include` and no provider fallbacks; `--effort` is an OpenRouter option.
+  The production provider abstraction is unchanged; the bench keeps its own copy of the app's message conversion so
+  that older revisions still run.
   Reasoning tokens count against `max_tokens`: at effort `max` a call can spend the app's whole 8192-token cap on
   reasoning and return no text (`finish_reason: length`), which the ledger records.
 - **Trailing assistant messages.** The app's coder node sends the earlier nodes' assistant messages last, and
@@ -149,7 +176,7 @@ uv run python -m bench report --format markdown --live            # every run un
   recorded as `not_run:budget`; all stay in the denominators. A call with unknown cost is charged its full
   reservation.
 - **Usage and cost.** Ledgers record per-call tokens (input, output, reasoning, cached) as reported; missing usage
-  stays `null`. Cost is an estimate (OpenRouter's reported `usage.cost`, else reported tokens times pinned
+  stays `null`. Cost is an estimate (on OpenRouter its reported `usage.cost`, else reported tokens times pinned
   prices), labelled as such, never a bill.
 - **Ablations** (paired runs on the same revision): `early-stop-off` sets `NAKAMA_EARLY_STOP=0` (refused on
   revisions without the switch). `verify-off` is benchmark-only: `bench.worker.disable_verifier` replaces the
@@ -159,7 +186,7 @@ uv run python -m bench report --format markdown --live            # every run un
   attempt (header, raw events, scored `attempt_end`), plus `run.json` (ignored by Git). Only the ledgers are
   tracked when a run is published. `report --live` rebuilds `RESULTS.md` from them alone and rejects replay-only,
   incomplete (missing attempts or end records, fewer than 24 cases without `--allow-subset`) and incompatible
-  (model, settings, fixtures, harness or repeats differ) ledgers. Without `--live`, `report` renders the replay
+  (provider, model, settings, fixtures, harness or repeats differ) ledgers. Without `--live`, `report` renders the replay
   baseline as before.
 - **Fault cases in live mode** run on their workspaces as-is (the stalled dependency is in the workspace). The
   malformed final report of `fault-invalid-model-report` is scripted in replay and is not injected into live

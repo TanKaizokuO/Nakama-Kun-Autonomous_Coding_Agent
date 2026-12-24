@@ -578,6 +578,7 @@ def test_stage_revision_exports_without_touching_the_repo(tmp_path: Path) -> Non
 
 FAKE_KEY = "sk-or-test-not-a-real-key"
 FAKE_MODEL = "fake/model-1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
 def _fake_models() -> dict[str, Any]:
@@ -623,6 +624,43 @@ class FakeOpenRouter:
         return httpx.MockTransport(self)
 
 
+class FakeCompatible:
+    """httpx transport for a plain OpenAI-compatible provider: chat completions only."""
+
+    def __init__(self, usage: bool = True, error: str | None = None) -> None:
+        self.usage = usage
+        self.error = error
+        self.requests: list[httpx.Request] = []
+        self.completions: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        assert request.method == "POST", "only OpenRouter has a model list to read"
+        self.completions.append(json.loads(request.content))
+        if self.error is not None:
+            return httpx.Response(401, json={"error": {"message": self.error}})
+        # "cost" means credits on OpenRouter only; elsewhere the pinned prices apply.
+        usage = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050, "cost": 99.0}
+        return httpx.Response(200, json={
+            "model": FAKE_MODEL,
+            "choices": [{"message": {"content": "Nothing to report."}, "finish_reason": "stop"}],
+            "usage": usage if self.usage else None,
+        })
+
+    @property
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self)
+
+
+def _ledger_events(out: Path) -> list[dict[str, Any]]:
+    path = out / "ledgers" / "retr-single-fact.r1.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _written(out: Path) -> str:
+    return "".join(p.read_text(encoding="utf-8") for p in out.rglob("*") if p.is_file())
+
+
 def _live_config(tmp_path: Path, **overrides: Any) -> live.LiveConfig:
     base: dict[str, Any] = {
         "revision": "current", "model": FAKE_MODEL, "repeats": 1, "max_usd": 1.0,
@@ -666,10 +704,10 @@ def test_live_requires_a_positive_max_usd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv(live.KEY_ENV, FAKE_KEY)
-    with pytest.raises(SystemExit) as exc:
-        bench_cli.main(["live", "--revision", "current", "--model", FAKE_MODEL, "--repeats", "1"])
-    assert exc.value.code == 2
-    assert "--max-usd" in capsys.readouterr().err
+    argv = ["live", "--revision", "current", "--model", FAKE_MODEL, "--repeats", "1",
+            "--env-file", str(tmp_path / "absent.env")]
+    assert bench_cli.main(argv) == 2
+    assert "--max-usd" in capsys.readouterr().out
     fake = FakeOpenRouter()
     with pytest.raises(live.PreflightError, match="max-usd"):
         live.run_live(_live_config(tmp_path, max_usd=0.0), transport=fake.transport)
@@ -711,15 +749,15 @@ def test_live_run_uses_the_relay_records_usage_and_never_leaks_the_key(
     assert body["reasoning"] == {"effort": "max"}
     assert body["max_tokens"] <= live.DEFAULT_MAX_OUTPUT_TOKENS
     assert body["usage"] == {"include": True}
+    assert body["provider"] == {"allow_fallbacks": False}
     (res,) = result["results"]
     assert res["status"] == "finished"
     assert res["network_attempts"] == 0
     out = tmp_path / "out"
-    text = "".join(p.read_text(encoding="utf-8") for p in out.rglob("*") if p.is_file())
-    assert FAKE_KEY not in text
-    ledger_path = out / "ledgers" / "retr-single-fact.r1.jsonl"
-    events = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines()]
+    assert FAKE_KEY not in _written(out)
+    events = _ledger_events(out)
     assert events[0]["event"] == "live_header"
+    assert (events[0]["provider"]["name"], events[0]["provider"]["base_url"]) == ("openrouter", OPENROUTER_URL)
     assert events[0]["model"]["pricing"]["prompt"] == "0.0000001"
     ok = [e for e in events if e["event"] == "model_result" and e["outcome"] == "ok"]
     assert ok and all(e["usage"]["input_tokens"] == 1000 for e in ok)
@@ -758,6 +796,96 @@ def test_live_spend_cap_stops_the_run_and_marks_the_rest_not_run(
     assert ledger_end["status"] == live.STATUS_NOT_RUN_BUDGET
 
 
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"provider": "openai"}, "--price-in"),
+        ({"provider": "openai", "price_in": 1.0}, "--price-in"),
+        ({"provider": "openai", "price_out": 2.0}, "--price-in"),
+        ({"provider": "vllm", "price_in": 1.0, "max_usd": None}, "--max-usd"),
+        ({"provider": "anthropic", "price_in": 1.0, "price_out": 2.0}, "wire format"),
+    ],
+)
+def test_live_refuses_an_unpriced_or_unsupported_provider_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overrides: dict[str, Any], match: str
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", overrides["provider"])
+    monkeypatch.setenv(live.KEY_ENV, FAKE_KEY)
+    fake = FakeCompatible()
+    with pytest.raises(live.PreflightError, match=match) as err:
+        live.run_live(_live_config(tmp_path, **overrides), transport=fake.transport)
+    assert FAKE_KEY not in str(err.value)
+    assert fake.requests == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_live_local_provider_needs_no_key_or_cap_and_gets_no_other_providers_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The configured provider is OpenRouter; its key and URL must not follow --provider ollama.
+    monkeypatch.setenv(live.KEY_ENV, FAKE_KEY)
+    monkeypatch.setenv("LLM_BASE_URL", "https://openrouter.example/api/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    fake = FakeCompatible()
+    result = live.run_live(_live_config(tmp_path, provider="ollama", max_usd=None), transport=fake.transport)
+    assert fake.completions
+    assert {r.url.host for r in fake.requests} == {"localhost"}
+    assert not any("authorization" in r.headers for r in fake.requests)
+    assert not {"usage", "provider", "reasoning"} & set(fake.completions[0])
+    assert result["results"][0]["status"] == "finished"
+    assert result["spend"]["estimated_spend_usd"] == 0
+    out = tmp_path / "out"
+    assert FAKE_KEY not in _written(out)
+    header = _ledger_events(out)[0]
+    assert (header["provider"]["name"], header["provider"]["base_url"]) == ("ollama", "http://localhost:11434/v1")
+    text = live_report.render([live_report.load_run(out, allow_subset=True)])
+    assert "Provider: ollama" in text and "OpenRouter" not in text
+
+
+@pytest.mark.parametrize("usage", [True, False])
+def test_live_other_provider_is_charged_at_the_given_prices_or_the_worst_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage: bool
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv(live.KEY_ENV, FAKE_KEY)
+    fake = FakeCompatible(usage=usage)
+    config = _live_config(tmp_path, price_in=1.0, price_out=2.0, max_usd=5.0)
+    result = live.run_live(config, transport=fake.transport)
+    assert fake.completions
+    assert all(r.headers["authorization"] == f"Bearer {FAKE_KEY}" for r in fake.requests)
+    # OpenAI's reasoning models reject max_tokens.
+    assert "max_completion_tokens" in fake.completions[0] and "max_tokens" not in fake.completions[0]
+    costs = [e["cost"] for e in _ledger_events(tmp_path / "out") if e["event"] == "model_result"]
+    spend = result["spend"]
+    if usage:
+        assert [c["estimated_usd"] for c in costs] == [pytest.approx(0.0011)] * len(costs)
+        assert spend["estimated_spend_usd"] == pytest.approx(0.0011 * len(fake.completions))
+    else:
+        assert spend["calls_cost_unknown_charged_at_reservation"] == len(fake.completions)
+        reserved = sum(c["reservation_usd"] for c in costs)
+        assert reserved > 0
+        assert spend["estimated_spend_usd"] == pytest.approx(reserved, abs=1e-5)
+
+
+def test_live_records_no_secret_from_the_base_url_or_a_provider_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv(live.KEY_ENV, FAKE_KEY)
+    monkeypatch.setenv("LLM_BASE_URL", "https://bob:hunter2-password@gateway.example/v1?token=query-secret-123")
+    fake = FakeCompatible(error=f"Incorrect API key provided: {FAKE_KEY}")
+    config = _live_config(tmp_path, price_in=1.0, price_out=2.0)
+    result = live.run_live(config, transport=fake.transport)
+    assert fake.completions
+    out = tmp_path / "out"
+    text = _written(out) + json.dumps(result, default=str)
+    for secret in (FAKE_KEY, "hunter2-password", "query-secret-123"):
+        assert secret not in text
+    assert "[redacted]" in text
+    assert _ledger_events(out)[0]["provider"]["base_url"] == "https://gateway.example/v1"
+
+
 def test_relay_ends_a_trailing_assistant_conversation_with_a_user_turn() -> None:
     # anthropic/claude-haiku-5.5 answers HTTP 400 "does not support assistant message
     # prefill" when a request ends with an assistant message, as the coder node's does.
@@ -770,8 +898,8 @@ def test_relay_ends_a_trailing_assistant_conversation_with_a_user_turn() -> None
     model = live.resolve_model(_fake_models()["data"], FAKE_MODEL, "max")
     with (
         tempfile.TemporaryDirectory() as tmp,
-        httpx.Client(base_url=live.OPENROUTER_BASE_URL, transport=fake.transport) as client,
-        live.Relay(Path(tmp) / "r.sock", client, FAKE_KEY, model,
+        httpx.Client(base_url=OPENROUTER_URL, transport=fake.transport) as client,
+        live.Relay(Path(tmp) / "r.sock", client, live.Backend("openrouter", OPENROUTER_URL, FAKE_KEY), model,
                    live.pinned_settings("max", 1024), live.SpendMeter(1.0)) as relay,
     ):
         reply = relay.process({"payload": {"messages": msgs}})
@@ -878,6 +1006,7 @@ def _write_live_run(
     repeats: int = 2,
     model: str = FAKE_MODEL,
     passed: Callable[[str, int], bool] | None = None,
+    provider: str = "openrouter",
 ) -> Path:
     mf = manifest.load_manifest()
     header = {
@@ -885,7 +1014,7 @@ def _write_live_run(
         "fixture_revision": mf.fixture_revision, "manifest_sha256": "m" * 64, "fixtures_sha256": "f" * 64,
         "revision": {"requested": sha, "sha": sha, "tree_sha": "t", "dirty_src": False,
                      "app_source_sha256": "s" * 64, "origin": "git archive"},
-        "provider": {"name": "openrouter", "base_url": live.OPENROUTER_BASE_URL, "key_source": "environment"},
+        "provider": {"name": provider, "base_url": OPENROUTER_URL, "key_source": "environment"},
         "model": {"id": model, "canonical_slug": None,
                   "pricing": {"prompt": "0.0000001", "completion": "0.0000005"}},
         "settings": live.pinned_settings("max", 16384), "pricing_pinned_at": "2026-12-08",
@@ -976,6 +1105,9 @@ def test_live_report_rejects_incompatible_runs(tmp_path: Path) -> None:
     b = _write_live_run(tmp_path, sha="e" * 40, model="other/model")
     with pytest.raises(live_report.LedgerRejected, match="incompatible model"):
         live_report.render([live_report.load_run(a), live_report.load_run(b)])
+    other = _write_live_run(tmp_path, sha="1" * 40, provider="openai")
+    with pytest.raises(live_report.LedgerRejected, match="incompatible provider"):
+        live_report.render([live_report.load_run(a), live_report.load_run(other)])
     c = _write_live_run(tmp_path, sha="f" * 40, repeats=3)
     with pytest.raises(live_report.LedgerRejected, match="incompatible repeats"):
         live_report.render([live_report.load_run(a), live_report.load_run(c)])

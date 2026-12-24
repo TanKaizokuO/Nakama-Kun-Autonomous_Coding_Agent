@@ -5,6 +5,7 @@ from typing import Any
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.response import AIResponse
+from nakama_kun.ai.models.stream import StreamEvent
 
 
 class LLMProvider(ABC):
@@ -38,9 +39,9 @@ class LLMProvider(ABC):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         """
-        Stream response tokens for a list of messages.
+        Stream a response for a list of messages.
 
         Args:
             messages: List of conversation history messages.
@@ -48,7 +49,8 @@ class LLMProvider(ABC):
             tool_choice: Optional tool choice specification.
 
         Yields:
-            Token strings progressively.
+            ``TextDelta`` and ``ToolCallDelta`` fragments as they arrive, then
+            exactly one ``StreamEnd`` with the assembled response, last.
         """
         pass
 

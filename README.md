@@ -110,7 +110,7 @@ graph TD
 | **CLI & Menus** | Typer & Questionary | Interactive menus and option routing |
 | **Terminal UI** | Rich | Custom progress bars, panels, syntax highlighting, and trees |
 | **Orchestration** | LangGraph | State management and agent workflow graph |
-| **LLM Access** | OpenRouter | Multi-model routing (Claude 3.5, GPT-4o, etc.) |
+| **LLM Access** | OpenAI and Anthropic SDKs | OpenRouter (default), OpenAI, Anthropic, Gemini, Ollama, vLLM, LM Studio, AgentLedger |
 | **Config** | Pydantic Settings | Environment and safety rule configurations |
 | **Database** | SQLite | Persistent conversation histories and memory |
 | **Vector Store** | ChromaDB | Semantic indexing, embedding search, and RAG retrieval |
@@ -159,10 +159,10 @@ cp .env.example .env
 
 Open `.env` and fill in your keys:
 ```ini
-LLM_PROVIDER="openrouter"                        # or openai, ollama, vllm, lmstudio, agentledger
-LLM_API_KEY="your-llm-api-key"                   # Not needed for ollama, vllm, lmstudio, agentledger
+LLM_PROVIDER="openrouter"                        # or openai, anthropic, gemini, ollama, vllm, lmstudio, agentledger, agentledger-anthropic
+LLM_API_KEY="your-llm-api-key"                   # Not needed for ollama, vllm, lmstudio, agentledger*
 # LLM_MODEL="openai/gpt-5"                       # Required unless the provider is openrouter
-# LLM_BASE_URL="http://localhost:8000/v1"        # Optional; required for agentledger
+# LLM_BASE_URL="http://localhost:8000/v1"        # Optional; required for agentledger*
 TELEGRAM_BOT_TOKEN="your-telegram-bot-token"    # Optional, for Telegram Bot mode
 TELEGRAM_ALLOWED_CHAT_IDS="1001"                 # Telegram: allowed chats (empty denies all)
 TELEGRAM_ALLOWED_USER_IDS="1001"                 # Telegram: allowed senders (empty denies all)

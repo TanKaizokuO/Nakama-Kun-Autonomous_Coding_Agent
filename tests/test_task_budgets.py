@@ -18,6 +18,7 @@ from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
+from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta
 from nakama_kun.ai.providers.openai_compatible import OpenAICompatibleProvider
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.mcp.client import MCPClient
@@ -95,12 +96,20 @@ class FakeProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         self.calls += 1
-        yield "a"
+        yield TextDelta(text="a")
         if self.stall:
             await asyncio.sleep(3600)
-        yield "b"
+        yield TextDelta(text="b")
+        yield StreamEnd(
+            response=AIResponse(
+                content="ab",
+                model="fake",
+                usage=self.usage or TokenUsage(),
+                usage_known=self.usage is not None,
+            )
+        )
 
     async def verify_connectivity(self) -> bool:
         return True
@@ -299,20 +308,44 @@ async def test_stalled_provider_is_cancelled_and_reported_as_stalled() -> None:
 @pytest.mark.anyio
 async def test_stalled_stream_is_cut_off() -> None:
     budget = TaskBudget(dependency_timeout_s=0.05)
-    chunks: list[str] = []
+    events: list[StreamEvent] = []
     with pytest.raises(DependencyStalled):
-        async for chunk in BudgetedProvider(FakeProvider(stall=True), budget).generate_stream(MSGS):
-            chunks.append(chunk)
-    assert chunks == ["a"]
+        async for event in BudgetedProvider(FakeProvider(stall=True), budget).generate_stream(MSGS):
+            events.append(event)
+    assert events == [TextDelta(text="a")]
     assert budget.unknown_usage_calls == 1
 
 
 @pytest.mark.anyio
-async def test_stream_within_budget_yields_everything() -> None:
-    budget = TaskBudget()
-    out = [c async for c in BudgetedProvider(FakeProvider(), budget).generate_stream(MSGS)]
-    assert out == ["a", "b"]
-    assert budget.tokens_used > 0
+async def test_stream_is_charged_the_reported_usage() -> None:
+    budget = TaskBudget(max_tokens=10_000)
+    provider = FakeProvider(usage=TokenUsage(prompt_tokens=30, completion_tokens=12, total_tokens=42))
+    events = [e async for e in BudgetedProvider(provider, budget).generate_stream(MSGS)]
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["a", "b"]
+    assert budget.tokens_used == 42
+    assert budget.tokens_reserved == 0
+    assert budget.unknown_usage_calls == 0
+
+
+@pytest.mark.anyio
+async def test_stream_without_usage_is_charged_as_the_reservation() -> None:
+    budget = TaskBudget(max_tokens=10_000, max_output_tokens_per_call=100)
+    async for _ in BudgetedProvider(FakeProvider(), budget).generate_stream(MSGS):
+        pass
+    assert budget.tokens_used == 106  # prompt estimate 6 + output cap 100
+    assert budget.tokens_reserved == 0
+    assert budget.unknown_usage_calls == 1
+
+
+@pytest.mark.anyio
+async def test_stream_abandoned_early_is_charged_as_the_reservation() -> None:
+    budget = TaskBudget(max_tokens=10_000, max_output_tokens_per_call=100)
+    provider = FakeProvider(usage=TokenUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+    stream = BudgetedProvider(provider, budget).generate_stream(MSGS)
+    await anext(stream)
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert budget.tokens_used == 106
+    assert budget.tokens_reserved == 0
 
 
 @pytest.mark.anyio

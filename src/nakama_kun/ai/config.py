@@ -6,8 +6,8 @@ from nakama_kun.config import find_env_file
 
 
 def _default_provider() -> str:
-    # Imported late: the backend module itself imports this one.
-    from nakama_kun.ai.providers.openai_compatible import DEFAULT_PROVIDER
+    # Imported late: the providers package itself imports this module.
+    from nakama_kun.ai.providers.presets import DEFAULT_PROVIDER
 
     return DEFAULT_PROVIDER
 
@@ -33,6 +33,10 @@ class AISettings(BaseSettings):
         default=None, validation_alias="AGENTLEDGER_CREDENTIAL"
     )
     hf_token: str | None = Field(default=None, validation_alias="HF_TOKEN")
+    # Overrides the capability table, mainly for local models.
+    llm_supports_tools: bool | None = Field(
+        default=None, validation_alias="LLM_SUPPORTS_TOOLS"
+    )
 
     @field_validator("llm_provider")
     @classmethod
@@ -42,7 +46,7 @@ class AISettings(BaseSettings):
     @property
     def model(self) -> str:
         """Model id to send to the provider, with friendly names resolved."""
-        from nakama_kun.ai.providers.openai_compatible import get_preset
+        from nakama_kun.ai.providers.presets import get_preset
         from nakama_kun.ai.registry.models import get_model_identifier
 
         name = self.llm_model or get_preset(self.llm_provider).default_model
@@ -55,7 +59,7 @@ class AISettings(BaseSettings):
     @property
     def base_url(self) -> str:
         """API root of the configured provider."""
-        from nakama_kun.ai.providers.openai_compatible import get_preset
+        from nakama_kun.ai.providers.presets import get_preset
 
         url = self.llm_base_url or get_preset(self.llm_provider).base_url
         if not url:

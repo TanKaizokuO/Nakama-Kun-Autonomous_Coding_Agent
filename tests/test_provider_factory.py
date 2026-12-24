@@ -13,9 +13,15 @@ import httpx
 import pytest
 
 from nakama_kun.ai.config import AISettings
-from nakama_kun.ai.exceptions import AIError, APIKeyNotFoundError, ConfigurationError
+from nakama_kun.ai.exceptions import (
+    AIError,
+    APIKeyNotFoundError,
+    ConfigurationError,
+    NetworkError,
+)
 from nakama_kun.ai.factory import create_provider
 from nakama_kun.ai.models.message import Message
+from nakama_kun.ai.models.stream import StreamEnd, TextDelta
 from nakama_kun.orchestration.budget import (
     BudgetedProvider,
     TaskBudget,
@@ -71,14 +77,30 @@ class FakeServer:
         ).encode()
 
     def stream(self, *texts: str, usage: dict[str, int] | None = None) -> None:
+        """A text reply from a server that sends ``[DONE]`` but no finish reason."""
+        self.stream_deltas(*({"content": t} for t in texts), usage=usage)
+
+    def stream_deltas(
+        self,
+        *deltas: dict[str, Any],
+        finish_reason: str | None = None,
+        usage: dict[str, int] | None = None,
+        done: bool = True,
+    ) -> None:
         base = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m"}
         chunks: list[dict[str, Any]] = [
-            {**base, "choices": [{"index": 0, "delta": {"content": t}, "finish_reason": None}]}
-            for t in texts
+            {**base, "choices": [{"index": 0, "delta": d, "finish_reason": None}]}
+            for d in deltas
         ]
+        if finish_reason:
+            chunks.append(
+                {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]}
+            )
         if usage:
             chunks.append({**base, "choices": [], "usage": usage})
-        events = [f"data: {json.dumps(c)}\n\n" for c in chunks] + ["data: [DONE]\n\n"]
+        events = [f"data: {json.dumps(c)}\n\n" for c in chunks]
+        if done:
+            events.append("data: [DONE]\n\n")
         self.headers = {"content-type": "text/event-stream"}
         self.content = "".join(events).encode()
 
@@ -234,13 +256,78 @@ async def test_streaming_records_reported_usage(
     server.stream("Hel", "lo", usage=usage)
     provider = create_provider(_settings(llm_provider="vllm", llm_model="m"))
 
-    text = [chunk async for chunk in provider.generate_stream(MSGS)]
+    *deltas, end = [event async for event in provider.generate_stream(MSGS)]
 
-    assert text == ["Hel", "lo"]
+    assert deltas == [TextDelta(text="Hel"), TextDelta(text="lo")]
+    assert isinstance(end, StreamEnd)
+    assert end.response.content == "Hello"
+    assert end.response.usage_known is (usage is not None)
     assert server.body["stream_options"] == {"include_usage": True}
     (event,) = events
     assert event.provider == "vllm"
     assert (event.input_tokens, event.output_tokens) == expected
+
+
+def _fragment(index: int, arguments: str, **first: str) -> dict[str, Any]:
+    """One streamed tool-call delta; ``id`` and ``name`` only where given."""
+    call: dict[str, Any] = {"index": index, "function": {"arguments": arguments}}
+    if "id" in first:
+        call["id"] = first["id"]
+    if "name" in first:
+        call["function"]["name"] = first["name"]
+    return {"tool_calls": [call]}
+
+
+@pytest.mark.anyio
+async def test_streamed_parallel_tool_calls_are_assembled_by_index(server: FakeServer) -> None:
+    server.stream_deltas(
+        _fragment(0, "", id="a", name="read"),
+        _fragment(1, '{"path": ', id="b", name="write"),
+        _fragment(0, '{"path": "x'),
+        _fragment(1, '"y"}'),
+        _fragment(0, '.py"}'),
+        finish_reason="tool_calls",
+    )
+    provider = create_provider(_settings(llm_provider="vllm", llm_model="m"))
+
+    *_, end = [event async for event in provider.generate_stream(MSGS)]
+
+    assert isinstance(end, StreamEnd)
+    assert end.response.finish_reason == "tool_calls"
+    assert [(c.id, c.function) for c in end.response.tool_calls or []] == [
+        ("a", {"name": "read", "arguments": {"path": "x.py"}}),
+        ("b", {"name": "write", "arguments": {"path": "y"}}),
+    ]
+
+
+@pytest.mark.anyio
+async def test_streamed_tool_calls_without_ids_get_distinct_ones(server: FakeServer) -> None:
+    server.stream_deltas(
+        _fragment(0, '{"n": 1}', name="read"),  # whole call in one chunk
+        _fragment(1, '{"n": 2}', name="read"),
+        finish_reason="tool_calls",
+    )
+    provider = create_provider(_settings(llm_provider="ollama", llm_model="m"))
+
+    *_, end = [event async for event in provider.generate_stream(MSGS)]
+
+    assert isinstance(end, StreamEnd)
+    first, second = end.response.tool_calls or []
+    assert first.id and second.id and first.id != second.id
+    assert (first.function["arguments"], second.function["arguments"]) == ({"n": 1}, {"n": 2})
+
+
+@pytest.mark.anyio
+async def test_cut_off_stream_is_an_error_not_a_reply(server: FakeServer) -> None:
+    server.stream_deltas({"content": "half an ans"}, done=False)
+    provider = create_provider(_settings(llm_provider="vllm", llm_model="m"))
+    events: list[Any] = []
+
+    with pytest.raises(NetworkError):
+        async for event in provider.generate_stream(MSGS):
+            events.append(event)
+
+    assert events == [TextDelta(text="half an ans")]
 
 
 @pytest.mark.anyio

@@ -8,6 +8,7 @@ import pytest
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.response import AIResponse
+from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta, ToolCallDelta
 from nakama_kun.ai.token_stream import complete_text, token_sink
 
 
@@ -31,10 +32,12 @@ class _FakeProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         self.stream_calls += 1
         for token in self.tokens:
-            yield token
+            yield TextDelta(text=token)
+        yield ToolCallDelta(index=0, id="c1", name="read", arguments="{}")
+        yield StreamEnd(response=AIResponse(model="fake", content="".join(self.tokens)))
 
     async def verify_connectivity(self) -> bool:
         return True

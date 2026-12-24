@@ -8,12 +8,17 @@ Nakama-kun manages settings using `pydantic-settings`. Config values are resolve
 
 ### A. AI Integration Configuration (`AISettings`)
 Declared in [config.py](../src/nakama_kun/ai/config.py):
-- **`LLM_PROVIDER`** (string, default: `openrouter`): `openrouter`, `openai`, `ollama`, `vllm`, `lmstudio` or `agentledger`.
+- **`LLM_PROVIDER`** (string, default: `openrouter`): `openrouter`, `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, `lmstudio`, `agentledger` or `agentledger-anthropic`.
 - **`LLM_MODEL`** (string): Model identifier. Defaults to `openai/gpt-5` for `openrouter` only; required for every other provider.
-- **`LLM_BASE_URL`** (string, optional): Endpoint override. Required for `agentledger`.
-- **`LLM_API_KEY`** (SecretStr): Key for the LLM provider. Not needed for `ollama`, `vllm`, `lmstudio` or `agentledger`.
-- **`AGENTLEDGER_CREDENTIAL`** (SecretStr): Sent as the `x-agentledger-credential` header, only by provider `agentledger`.
+- **`LLM_BASE_URL`** (string, optional): Endpoint override. Required for `agentledger` and `agentledger-anthropic`. For `agentledger-anthropic` give the root without `/v1`: the SDK appends `/v1/messages`.
+- **`LLM_API_KEY`** (SecretStr): Key for the LLM provider. Not needed for `ollama`, `vllm`, `lmstudio`, `agentledger` or `agentledger-anthropic`. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are never used.
+- **`LLM_SUPPORTS_TOOLS`** (boolean, optional): Whether the model can call tools. Overrides the built-in table, mainly for local models.
+- **`AGENTLEDGER_CREDENTIAL`** (SecretStr): Sent as the `x-agentledger-credential` header, only by providers `agentledger` and `agentledger-anthropic`.
 - **`HF_TOKEN`** (string, optional): Hugging Face token for downloading local models.
+
+`anthropic` and `agentledger-anthropic` use the Anthropic Messages API; every other provider uses the OpenAI chat completions API. `gemini` goes through [Google's OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). There is deliberately no native Gemini backend, because it would bypass the AgentLedger gateway.
+
+A request with tools is refused with `CapabilityError`, before anything is sent, only for a model known to have no tool calling (for example `gemma3` or `llama2` on `ollama`, or `o1-mini`). Unlisted models are assumed to support tools.
 
 The LLM settings cover the chat model only. Voice transcription and remote embeddings each need their own key (`VOICE_OPENAI_API_KEY`, `RAG_EMBEDDING_API_KEY`).
 

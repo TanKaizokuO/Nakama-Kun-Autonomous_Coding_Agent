@@ -14,7 +14,7 @@ import os
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bench import canon
 from bench.ledger import Ledger, response_usage, unknown_usage
@@ -23,6 +23,10 @@ from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
 from nakama_kun.tools import ToolRegistry, ToolResult, ToolRouter
+
+if TYPE_CHECKING:
+    # Absent from the older revisions that replay runs against.
+    from nakama_kun.ai.models.stream import StreamEvent
 
 
 class ReplayMiss(RuntimeError):
@@ -132,7 +136,7 @@ class ReplayProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         raise NotImplementedError("replay does not stream; chunks are never tokens")
 
     async def verify_connectivity(self) -> bool:

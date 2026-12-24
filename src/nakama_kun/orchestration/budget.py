@@ -22,9 +22,10 @@ Both are raised as :class:`BudgetStop`, a ``BaseException`` so the broad
 calls. Once a budget has stopped, every later check re-raises the same stop.
 
 Token accounting reserves ``prompt estimate + output cap`` before a model call
-and reconciles with provider-reported usage afterwards. Missing usage (``None``
-or the all-zero ``TokenUsage`` default) is never counted as zero: the full
-reservation is charged and the call is counted in ``unknown_usage_calls``.
+and reconciles with provider-reported usage afterwards. Missing usage
+(``usage_known=False``, ``None`` or the all-zero ``TokenUsage`` default) is never
+counted as zero: the full reservation is charged and the call is counted in
+``unknown_usage_calls``.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from typing import Any, Literal, Protocol, TypeVar
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
+from nakama_kun.ai.models.stream import StreamEnd, StreamEvent
 
 T = TypeVar("T")
 
@@ -339,7 +341,8 @@ class BudgetedProvider(LLMProvider):
                 self.inner.generate(messages, tools=tools, tool_choice=tool_choice),
                 "model provider",
             )
-            usage = response.usage
+            if response.usage_known:
+                usage = response.usage
             return response
         finally:
             _current_output_cap.reset(token)
@@ -350,23 +353,26 @@ class BudgetedProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         reservation = self.budget.reserve_model_call(messages, tools)
         token = _current_output_cap.set(reservation.max_output_tokens)
         stream = self.inner.generate_stream(messages, tools=tools, tool_choice=tool_choice)
+        # Stays None, charging the reservation, unless the stream reports usage.
+        usage: TokenUsage | None = None
         try:
             while True:
                 try:
-                    chunk = await self.budget.bounded(anext(stream), "model provider stream")
+                    event = await self.budget.bounded(anext(stream), "model provider stream")
                 except StopAsyncIteration:
                     break
-                yield chunk
+                if isinstance(event, StreamEnd) and event.response.usage_known:
+                    usage = event.response.usage
+                yield event
         finally:
             _current_output_cap.reset(token)
             with contextlib.suppress(Exception):
                 await stream.aclose()  # type: ignore[attr-defined]
-            # Streams carry no usage: charge the reservation, never zero.
-            self.budget.settle_model_call(reservation, None)
+            self.budget.settle_model_call(reservation, usage)
 
     async def verify_connectivity(self) -> bool:
         return await self.inner.verify_connectivity()

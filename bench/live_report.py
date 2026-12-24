@@ -104,6 +104,8 @@ def check_compatible(runs: list[dict[str, Any]]) -> None:
         for key in COMPAT_KEYS:
             if h.get(key) != ref.get(key):
                 raise LedgerRejected(f"{run['dir']}: incompatible {key} with {runs[0]['dir']}")
+        if h["provider"]["name"] != ref["provider"]["name"]:
+            raise LedgerRejected(f"{run['dir']}: incompatible provider with {runs[0]['dir']}")
         if h["model"]["id"] != ref["model"]["id"]:
             raise LedgerRejected(f"{run['dir']}: incompatible model with {runs[0]['dir']}")
         if sorted(h["plan"]) != sorted(ref["plan"]):
@@ -244,6 +246,15 @@ def render(runs: list[dict[str, Any]]) -> str:
     h = runs[0]["header"]
     env = h.get("environment") or {}
     model = h["model"]
+    provider = h["provider"]
+    openrouter = provider["name"] == "openrouter"
+    label = "OpenRouter" if openrouter else provider["name"]
+    # OpenRouter ledgers written before the source was recorded pinned its model list.
+    price_source = provider.get("price_source", "OpenRouter model list")
+    slug = f" (`{model['canonical_slug']}`)" if model.get("canonical_slug") else ""
+    cost_basis = (
+        "OpenRouter-reported usage cost or pinned per-token pricing" if openrouter else "pinned per-token pricing"
+    )
     lines = [
         "# Benchmark results",
         "",
@@ -254,10 +265,9 @@ def render(runs: list[dict[str, Any]]) -> str:
         "",
         "## Setup (identical for every run below)",
         "",
-        f"- Provider: OpenRouter (`{h['provider']['base_url']}`). Model: `{model['id']}` "
-        f"(`{model.get('canonical_slug')}`).",
+        f"- Provider: {label} (`{provider['base_url']}`). Model: `{model['id']}`{slug}.",
         f"- Pinned request settings: `{json.dumps(h['settings'], sort_keys=True)}`",
-        f"- Pinned pricing (USD per token, fetched {h['pricing_pinned_at']}): "
+        f"- Pinned pricing (USD per token, from {price_source}, {h['pricing_pinned_at']}): "
         f"`{json.dumps(model['pricing'], sort_keys=True)}`",
         f"- Fixture revision: `{h['fixture_revision']}` (manifest `{h['manifest_sha256'][:12]}`, "
         f"fixtures+oracles+replay `{h['fixtures_sha256'][:12]}`), harness version {h['harness_version']}",
@@ -265,14 +275,13 @@ def render(runs: list[dict[str, Any]]) -> str:
         f"- Hardware: {env.get('machine', '?')}, {env.get('cpu_count', '?')} CPUs, Python {env.get('python', '?')}, "
         f"{env.get('platform', '?')}",
         "- Isolation: each attempt runs in the replay sandbox with no network; model calls go through a "
-        "relay in the parent process, the only code that reaches the network (OpenRouter only).",
+        f"relay in the parent process, the only code that reaches the network ({label} only).",
         "",
         "## Results by run",
         "",
         "Task cases (retrieval, edit, recovery; 20 in a full run) are counted apart from the 4 fault cases. "
         "Failed, timed-out, spend-capped and not-run attempts stay in every denominator. Missing usage is "
-        "shown as unknown, never as zero. Costs are estimates from OpenRouter-reported usage cost or pinned "
-        "per-token pricing, not bills.",
+        f"shown as unknown, never as zero. Costs are estimates from {cost_basis}, not bills.",
         "",
     ]
     for run in runs:

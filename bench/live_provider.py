@@ -3,10 +3,13 @@
 Runs inside the sandboxed worker, which has no network and no API key. Each
 ``generate`` sends the converted messages and tools over the relay's Unix
 socket; the relay adds the model id and pinned settings, enforces the spend
-cap and calls OpenRouter. Message conversion and response parsing follow the
-app's own ``OpenAICompatibleProvider`` (its ``to_openai_messages`` is reused),
-and errors map to the app's provider exceptions so the app handles them as it
-would in production. The production provider abstraction is not modified.
+cap and calls the configured provider. Message conversion and response parsing
+follow the app's own ``OpenAICompatibleProvider``, and errors map to the app's
+provider exceptions so the app handles them as it would in production. The
+production provider abstraction is not modified.
+
+This module is also imported when an older app revision is replayed, so it may
+only import app modules that the pinned baseline already has.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bench import canon
 from bench.ledger import Ledger, cost_record, response_usage, unknown_usage
@@ -32,7 +35,9 @@ from nakama_kun.ai.exceptions import (
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
-from nakama_kun.ai.providers.openai_compatible import to_openai_messages
+
+if TYPE_CHECKING:
+    from nakama_kun.ai.models.stream import StreamEvent
 
 RELAY_TIMEOUT_S = 240.0
 
@@ -61,6 +66,40 @@ def relay_roundtrip(socket_path: str, request: dict[str, Any], timeout: float = 
     return reply
 
 
+def _to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
+    """The app's ``to_openai_messages``, kept here on purpose.
+
+    The bench runs against older revisions of the app, which have no such module.
+    """
+    payload = []
+    for msg in messages:
+        item: dict[str, Any] = {"role": msg.role}
+        if msg.content is not None:
+            item["content"] = msg.content
+        if msg.name is not None:
+            item["name"] = msg.name
+        if msg.tool_call_id is not None:
+            item["tool_call_id"] = msg.tool_call_id
+        if msg.tool_calls is not None:
+            item["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": tc.type,
+                    "function": {
+                        "name": tc.function["name"],
+                        "arguments": (
+                            json.dumps(tc.function["arguments"])
+                            if isinstance(tc.function["arguments"], dict)
+                            else tc.function["arguments"]
+                        ),
+                    },
+                }
+                for tc in msg.tool_calls
+            ]
+        payload.append(item)
+    return payload
+
+
 def _output_cap() -> int | None:
     """The app's per-call output cap from its task budget, where the revision has one."""
     try:
@@ -77,13 +116,15 @@ def _raise_for(reply: dict[str, Any]) -> None:
     if kind == "network":
         raise NetworkError("Unable to reach provider.")
     code = reply.get("status_code")
+    name = str(reply.get("provider_name") or "provider")
     if code == 401:
         raise APIKeyNotFoundError("OpenAI API key not found.")
     if code == 429:
         raise RateLimitError("Rate limit exceeded. Try again later.")
     if code == 404:
         raise InvalidModelError("Configured model unavailable.")
-    raise AIError(f"OpenRouter API status error: {code} {detail}".strip())
+    label = "OpenRouter" if name == "openrouter" else name
+    raise AIError(f"{label} API status error: {code} {detail}".strip())
 
 
 class LiveProvider(LLMProvider):
@@ -114,7 +155,7 @@ class LiveProvider(LLMProvider):
             "attempt": self._attempt,
             "output_cap": cap,
             "payload": {
-                "messages": to_openai_messages(messages),
+                "messages": _to_openai_messages(messages),
                 "tools": tools or None,
                 "tool_choice": tool_choice,
             },
@@ -139,6 +180,7 @@ class LiveProvider(LLMProvider):
             )
             _raise_for(reply)
         data: dict[str, Any] = reply["body"]
+        source = str(reply.get("provider_name") or "provider")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
         prompt = int(usage.get("prompt_tokens") or 0) if usage else 0
         completion = int(usage.get("completion_tokens") or 0) if usage else 0
@@ -166,7 +208,7 @@ class LiveProvider(LLMProvider):
             finish_reason=choice.get("finish_reason"),
             tool_calls=[{"name": c.function["name"], "arguments": c.function["arguments"]} for c in calls],
             usage={
-                **(response_usage(prompt, completion, total, "openrouter") if usage else unknown_usage("openrouter")),
+                **(response_usage(prompt, completion, total, source) if usage else unknown_usage(source)),
                 "reasoning_tokens": details.get("reasoning_tokens") if usage else None,
                 "cached_tokens": prompt_details.get("cached_tokens") if usage else None,
             },
@@ -195,7 +237,7 @@ class LiveProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         raise NotImplementedError("the live benchmark does not stream; chunks are never tokens")
 
     async def verify_connectivity(self) -> bool:

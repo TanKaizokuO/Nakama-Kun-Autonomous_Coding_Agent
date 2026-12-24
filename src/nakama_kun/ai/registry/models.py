@@ -1,6 +1,6 @@
 """Model registry for nakama_kun AI integrations."""
 
-from nakama_kun.ai.providers.openai_compatible import OPENAI, OPENROUTER
+from nakama_kun.ai.providers.presets import OPENAI, OPENROUTER
 
 # Friendly names per provider. Model ids differ between providers, so an alias
 # never applies outside the provider that lists it.
