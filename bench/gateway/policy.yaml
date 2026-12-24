@@ -1,0 +1,25 @@
+# AgentLedger policy for one task: "fix the typo in the greeting in app.py".
+# Everything that is not listed is denied. The runner replaces the agent class
+# with the id of the agent instance it registers for the run.
+tools:
+  - name: fix-greeting
+    enabled: true
+    agent_class: nakama-coder
+    mode: allow_list
+    entries:
+      # The project's documentation, source and tests. Not .env, not config/.
+      - tool: read_file
+        args:
+          - pointer: /path
+            path_glob: ["README.md", "app.py", "tests/**"]
+      # The one file the task has to change.
+      - tool: write_file
+        args:
+          - pointer: /path
+            path_glob: ["app.py"]
+      # Running the tests runs the repository's code, so a person decides.
+      - tool: run_command
+        action: hold
+        args:
+          - pointer: /cmd
+            command: ["python -m pytest -q"]

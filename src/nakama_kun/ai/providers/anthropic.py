@@ -22,7 +22,11 @@ from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
 from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta, ToolCallDelta
-from nakama_kun.ai.providers.presets import gateway_headers, get_preset
+from nakama_kun.ai.providers.presets import (
+    gateway_headers,
+    gateway_refusal,
+    get_preset,
+)
 
 # The API requires max_tokens; used when no task budget caps the call.
 DEFAULT_MAX_TOKENS = 8192
@@ -191,7 +195,13 @@ class AnthropicProvider(LLMProvider):
             yield
         except AIError:
             raise
-        except anthropic.AuthenticationError as e:
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+            if refusal := gateway_refusal(
+                self.settings, e.status_code, e.response.text
+            ):
+                raise refusal from e
+            if isinstance(e, anthropic.PermissionDeniedError):
+                raise AIError(f"{provider} API status error: {e.message}") from e
             variable = (
                 "AGENTLEDGER_CREDENTIAL"
                 if get_preset(provider).credential_header

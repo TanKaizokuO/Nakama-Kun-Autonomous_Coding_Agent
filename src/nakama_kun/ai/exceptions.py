@@ -19,6 +19,17 @@ class APIKeyNotFoundError(ConfigurationError):
     pass
 
 
+class GatewayRefusedError(AIError):
+    """Raised when the gateway will refuse this agent until an operator acts.
+
+    ``code`` is the gateway's own error code, for example ``agent_blocked``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class RateLimitError(AIError):
     """Raised when LLM provider rate limits are exceeded."""
 

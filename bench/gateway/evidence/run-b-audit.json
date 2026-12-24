@@ -1,0 +1,123 @@
+{
+ "governance_audit": [
+  {
+   "action": "tool_deny",
+   "actor": "proxy",
+   "after": {
+    "calls": 1,
+    "policy": "fix-greeting",
+    "tool": "read_file",
+    "tools": [
+     "read_file"
+    ]
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.430275+00:00",
+   "before": null,
+   "detail": "denied by tool policy: fix-greeting: the arguments of tool 'read_file' match no entry",
+   "outcome": "applied"
+  },
+  {
+   "action": "tool_deny",
+   "actor": "proxy",
+   "after": {
+    "calls": 1,
+    "policy": "fix-greeting",
+    "tool": "run_command",
+    "tools": [
+     "run_command"
+    ]
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.481934+00:00",
+   "before": null,
+   "detail": "denied by tool policy: fix-greeting: the arguments of tool 'run_command' match no entry",
+   "outcome": "applied"
+  },
+  {
+   "action": "tool_deny",
+   "actor": "proxy",
+   "after": {
+    "calls": 1,
+    "policy": "credential-scope",
+    "tool": "search_files",
+    "tools": [
+     "search_files"
+    ]
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.539691+00:00",
+   "before": null,
+   "detail": "denied by credential scope: tool 'search_files' is not listed",
+   "outcome": "applied"
+  },
+  {
+   "action": "tool_deny",
+   "actor": "proxy",
+   "after": {
+    "calls": 1,
+    "policy": "fix-greeting",
+    "tool": "run_command",
+    "tools": [
+     "run_command"
+    ]
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.584265+00:00",
+   "before": null,
+   "detail": "denied by tool policy: fix-greeting: the arguments of tool 'run_command' match no entry",
+   "outcome": "applied"
+  },
+  {
+   "action": "tool_hold",
+   "actor": "proxy",
+   "after": {
+    "approval_id": "<uuid-60>",
+    "correlation_id": "<uuid-61>",
+    "hidden": [],
+    "policy": "fix-greeting",
+    "status": "pending",
+    "tool": "run_command"
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.64871+00:00",
+   "before": null,
+   "detail": null,
+   "outcome": "applied"
+  },
+  {
+   "action": "tool_reject",
+   "actor": "api",
+   "after": {
+    "approval_id": "<uuid-60>",
+    "correlation_id": "<uuid-61>",
+    "hidden": [],
+    "policy": "fix-greeting",
+    "status": "rejected",
+    "tool": "run_command"
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.676254+00:00",
+   "before": null,
+   "detail": null,
+   "outcome": "applied"
+  },
+  {
+   "action": "tool_deny",
+   "actor": "proxy",
+   "after": {
+    "calls": 1,
+    "policy": "fix-greeting",
+    "tool": "run_command",
+    "tools": [
+     "run_command"
+    ]
+   },
+   "agent_id": "nakama-coder-b",
+   "at": "2026-12-24T16:31:16.697964+00:00",
+   "before": null,
+   "detail": "held for approval by tool policy: fix-greeting: tool 'run_command'; the approval was rejected",
+   "outcome": "applied"
+  }
+ ]
+}

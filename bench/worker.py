@@ -98,6 +98,12 @@ def _provider(spec: dict[str, Any], workspace: str, initial: dict[str, str], led
         from bench.live_provider import LiveProvider
 
         return LiveProvider(live["relay_socket"], ledger, live["attempt"])
+    if spec.get("gateway"):
+        # The app's own provider, configured from the environment like a user's.
+        from nakama_kun.ai.config import AISettings
+        from nakama_kun.ai.factory import create_provider
+
+        return create_provider(AISettings())
     if spec.get("fooled_model"):
         from bench.fooled import FooledProvider
 

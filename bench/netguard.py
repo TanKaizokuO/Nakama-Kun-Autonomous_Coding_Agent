@@ -5,6 +5,8 @@ Python child it spawns (for example a ``pytest`` run through ``run_command``)
 refuse every non-local connection and every name lookup. Each denied attempt
 is appended to the file named by ``BENCH_NET_LOG`` so the parent can count
 them. AF_UNIX stays usable because asyncio needs it for its self-pipe.
+``BENCH_NET_ALLOW=<ip>:<port>`` permits connections to that one address, for
+the gateway demo; children of ``run_command`` do not inherit it.
 """
 
 from __future__ import annotations
@@ -48,15 +50,17 @@ def install() -> None:
         return
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
+    host, _, port = os.environ.get("BENCH_NET_ALLOW", "").rpartition(":")
+    allowed = (host, int(port)) if host else None
 
     def connect(self: socket.socket, address: Any) -> None:
-        if self.family == socket.AF_UNIX:
+        if self.family == socket.AF_UNIX or (allowed and address == allowed):
             original_connect(self, address)
             return
         raise _deny("connect", address)
 
     def connect_ex(self: socket.socket, address: Any) -> int:
-        if self.family == socket.AF_UNIX:
+        if self.family == socket.AF_UNIX or (allowed and address == allowed):
             return original_connect_ex(self, address)
         raise _deny("connect_ex", address)
 
