@@ -206,7 +206,7 @@ class AgentMode(BaseMode):
                         console.print("\n[bold cyan]nakama_kun:[/bold cyan]")
                         console.print(
                             f"[bold dim]Model: "
-                            f"{self._chat_service.provider.settings.openrouter_model}"
+                            f"{self._chat_service.provider.settings.model}"
                             f"[/bold dim]\n"
                         )
                         with Live(Markdown(""), auto_refresh=False) as live:
@@ -434,7 +434,7 @@ class AgentMode(BaseMode):
         def _build_header(snap: dict[str, Any]) -> Panel:
             tid = snap["thread_id"]
             tid_short = tid[:8] if len(tid) >= 8 else tid
-            model = self._chat_service.provider.settings.openrouter_model
+            model = self._chat_service.provider.settings.model
             elapsed = _format_elapsed(elapsed_s[0])
             text = Text(
                 f"nakama_kun  ◈  Thread: {tid_short}…  ◈  Model: {model}  ◈  Elapsed: {elapsed}",

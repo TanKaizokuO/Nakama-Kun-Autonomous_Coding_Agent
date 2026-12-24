@@ -221,7 +221,7 @@ async def test_agent_handler_uses_telegram_approval_not_auto_approval() -> None:
 
     with (
         patch("nakama_kun.ai.config.AISettings"),
-        patch("nakama_kun.ai.providers.openrouter_provider.OpenRouterProvider"),
+        patch("nakama_kun.ai.factory.create_provider"),
         patch("nakama_kun.ai.services.chat_service.ChatService"),
         patch("nakama_kun.modes.agent_mode.AgentMode", FakeAgent),
         patch("nakama_kun.telegram.utils.send_response_in_chunks", new=AsyncMock()),

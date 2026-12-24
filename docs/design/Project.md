@@ -20,7 +20,7 @@ The project has successfully reached **Phase 5: Planning Agent**.
   * Added a **Telegram Mode** stub for future bot integrations.
 * **Phase 3: AI Integration Layer (Primary: OpenRouter)**
   * Established a provider-agnostic `LLMProvider` interface.
-  * Built `OpenRouterProvider` wrapping `AsyncOpenAI` pointing to the OpenRouter gateway.
+  * Built `OpenAICompatibleProvider` wrapping `AsyncOpenAI` pointing to the OpenRouter gateway.
   * Created a high-level `ChatService` with context/history compilation and Loguru telemetry (latency, token tracking, errors).
   * Added real-time token streaming to **Ask Mode** rendered dynamically as Markdown inside `rich.live`.
   * Wrote a centralized **Model Registry** mapping friendly aliases (e.g. `gpt5`, `r1`, `claude`) to full OpenRouter model paths.
@@ -59,12 +59,12 @@ graph TD
     
     PlannerService --> ChatService
     ChatService --> LLMProvider[LLMProvider Abstraction]
-    LLMProvider --> OpenRouterProvider[OpenRouterProvider]
+    LLMProvider --> OpenAICompatibleProvider[OpenAICompatibleProvider]
     
-    OpenRouterProvider --> OpenAIAsync[AsyncOpenAI Client]
+    OpenAICompatibleProvider --> OpenAIAsync[AsyncOpenAI Client]
     OpenAIAsync --> OpenRouter[OpenRouter API Gateway]
     
-    AISettings[AISettings] -.-> OpenRouterProvider
+    AISettings[AISettings] -.-> OpenAICompatibleProvider
 ```
 
 ---
@@ -84,9 +84,9 @@ graph TD
 
 Configuration is loaded and validated on-demand using `pydantic-settings` from the environment or a `.env` file in the workspace root:
 
-* `OPENROUTER_API_KEY`: API authentication key. Raises a clean error message `OpenAI API key not found` if absent when accessing AI-dependent modes.
-* `OPENROUTER_MODEL`: Friendly registry key (`gpt5`, `claude`, `opus`, `gemini`, `r1`) or a raw model path (e.g., `openai/gpt-5`).
-* `OPENROUTER_BASE_URL`: Base API endpoint (defaults to `https://openrouter.ai/api/v1`).
+* `LLM_API_KEY`: API authentication key. A missing key is reported on first use.
+* `LLM_MODEL`: Friendly registry key (`gpt5`, `claude`, `opus`, `gemini`, `r1`) or a raw model path (e.g., `openai/gpt-5`).
+* `LLM_PROVIDER` and `LLM_BASE_URL`: Provider name and API root (default `openrouter`).
 
 ---
 

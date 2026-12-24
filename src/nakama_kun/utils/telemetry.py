@@ -1028,7 +1028,7 @@ class TelemetryCollector:
             return
 
         # 3. Retries check
-        if any(term in text.lower() for term in ("rate limit", "api connection error", "network error", "retrying openrouter")):
+        if any(term in text.lower() for term in ("rate limit", "api connection error", "network error", "retrying llm")):
             with self._lock:
                 self.api_retries += 1
             self._trigger_broadcast()

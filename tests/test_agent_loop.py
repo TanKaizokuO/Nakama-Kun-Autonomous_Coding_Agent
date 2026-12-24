@@ -200,7 +200,7 @@ class TestAgentLoop:
         chat_service = MagicMock()
         chat_service.provider = MagicMock()
         chat_service.provider.settings = MagicMock()
-        chat_service.provider.settings.openrouter_model = "test-model"
+        chat_service.provider.settings.model = "test-model"
         chat_service.chat_with_tools = AsyncMock(side_effect=responses)
 
         mock_plan_text = """Goal: Test task
@@ -366,7 +366,7 @@ class TestExecuteToolCall:
         chat_service = MagicMock()
         chat_service.provider = MagicMock()
         chat_service.provider.settings = MagicMock()
-        chat_service.provider.settings.openrouter_model = "test-model"
+        chat_service.provider.settings.model = "test-model"
         registry = ToolRegistry()
         registry.register(_EchoTool())
         return _build_agent_mode(chat_service, registry=registry)

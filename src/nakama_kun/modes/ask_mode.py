@@ -110,7 +110,7 @@ class AskMode(BaseMode):
 
                     console.print("\n[bold magenta]nakama_kun:[/bold magenta]")
                     console.print(
-                        f"[bold dim]Model: {self._chat_service.provider.settings.openrouter_model}[/bold dim]\n"
+                        f"[bold dim]Model: {self._chat_service.provider.settings.model}[/bold dim]\n"
                     )
                     console.print("[italic dim]Thinking...[/italic dim]")
 

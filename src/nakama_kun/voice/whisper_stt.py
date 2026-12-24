@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 from openai import AsyncOpenAI
 
 from nakama_kun.ai.exceptions import APIKeyNotFoundError
@@ -17,30 +15,15 @@ class WhisperSTT(BaseSpeechToText):
 
     async def transcribe(self, file_path: str) -> str:
         """Transcribe audio file to text."""
-        # 1. Resolve API key
-        api_key = None
-        if self.settings.voice_openai_api_key:
-            api_key = self.settings.voice_openai_api_key.get_secret_value()
-        
-        # Fallbacks
+        # 1. Resolve API key. No fallback to other keys: the endpoint is configurable,
+        # so a key issued for another service could be sent to the wrong host.
+        api_key = self.settings.voice_openai_api_key
         if not api_key:
-            from nakama_kun.ai.config import AISettings
-            try:
-                ai_settings = AISettings()
-                if ai_settings.openrouter_api_key:
-                    api_key = ai_settings.openrouter_api_key.get_secret_value()
-            except Exception:
-                pass
-        
-        if not api_key:
-            api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
-
-        if not api_key:
-            raise APIKeyNotFoundError("OpenAI/OpenRouter API key not found for transcription.")
+            raise APIKeyNotFoundError("Transcription needs its own key: set VOICE_OPENAI_API_KEY.")
 
         # 2. Call OpenAI transcription API
         client = AsyncOpenAI(
-            api_key=api_key,
+            api_key=api_key.get_secret_value(),
             base_url=self.settings.voice_openai_api_base,
         )
         

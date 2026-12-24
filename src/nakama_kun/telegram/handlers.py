@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from loguru import logger
 from telegram import Update
@@ -106,22 +107,43 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
 
+def _display_url(url: str) -> str:
+    """Scheme, host and path only: userinfo and query strings can carry credentials."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "(invalid URL)"
+    # Without "//" the userinfo would be parsed as part of the path.
+    if not parts.netloc:
+        return "(invalid URL)"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+
+
 @authorized_only
 async def status_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Respond with connection and config details."""
     from nakama_kun.ai.config import AISettings
-    settings = AISettings()
-    status_text = (
-        "🤖 *nakama_kun Status*\n\n"
-        "• *System*: Active\n"
-        f"• *Model*: `{settings.openrouter_model}`\n"
-        "• *API URL*: `https://openrouter.ai/api/v1`"
-    )
+    from nakama_kun.ai.exceptions import ConfigurationError
+
+    parse_mode: str | None = "Markdown"
+    try:
+        settings = AISettings()
+        status_text = (
+            "🤖 *nakama_kun Status*\n\n"
+            "• *System*: Active\n"
+            f"• *Provider*: `{settings.llm_provider}`\n"
+            f"• *Model*: `{settings.model}`\n"
+            f"• *API URL*: `{_display_url(settings.base_url)}`"
+        )
+    except ConfigurationError as exc:
+        # Plain text: the message names variables whose underscores break Markdown.
+        status_text = f"❌ Error: {exc}"
+        parse_mode = None
     if update.effective_chat:
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
             text=status_text,
-            parse_mode="Markdown",
+            parse_mode=parse_mode,
         )
 
 
@@ -175,14 +197,14 @@ async def _run_ask_logic(
     with request_context(question, session_id=f"telegram_{chat_id}", workflow="rag_chat"):
         try:
             from nakama_kun.ai.config import AISettings
+            from nakama_kun.ai.factory import create_provider
             from nakama_kun.ai.prompts.system_prompt import ASK_SYSTEM_PROMPT
-            from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
             from nakama_kun.ai.services.chat_service import ChatService
             from nakama_kun.memory import get_memory_repository
             from nakama_kun.workspace.context import WorkspaceContextBuilder
 
             ai_settings = AISettings()
-            provider = OpenRouterProvider(ai_settings)
+            provider = create_provider(ai_settings)
             chat_service = ChatService(provider)
 
             repo = get_memory_repository()
@@ -270,13 +292,13 @@ async def plan_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     with request_context(goal, session_id=f"telegram_{chat_id}", workflow="planner_workflow"):
         try:
             from nakama_kun.ai.config import AISettings
-            from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+            from nakama_kun.ai.factory import create_provider
             from nakama_kun.ai.services.chat_service import ChatService
             from nakama_kun.ai.services.planner_service import PlannerService
             from nakama_kun.memory import get_memory_repository
 
             ai_settings = AISettings()
-            provider = OpenRouterProvider(ai_settings)
+            provider = create_provider(ai_settings)
             chat_service = ChatService(provider)
             planner_service = PlannerService(chat_service)
 
@@ -403,12 +425,12 @@ async def agent_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     with request_context(task, session_id=f"telegram_{chat_id}", workflow="agent_execution"):
         try:
             from nakama_kun.ai.config import AISettings
-            from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+            from nakama_kun.ai.factory import create_provider
             from nakama_kun.ai.services.chat_service import ChatService
             from nakama_kun.modes.agent_mode import AgentMode
 
             ai_settings = AISettings()
-            provider = OpenRouterProvider(ai_settings)
+            provider = create_provider(ai_settings)
             chat_service = ChatService(provider)
 
             from nakama_kun.telegram.approval import TelegramApprovalProvider

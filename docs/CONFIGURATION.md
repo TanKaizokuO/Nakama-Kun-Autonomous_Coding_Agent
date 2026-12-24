@@ -8,9 +8,27 @@ Nakama-kun manages settings using `pydantic-settings`. Config values are resolve
 
 ### A. AI Integration Configuration (`AISettings`)
 Declared in [config.py](../src/nakama_kun/ai/config.py):
-- **`OPENROUTER_API_KEY`** (SecretStr, required for AI modes): OpenRouter API gateway authorization token.
-- **`OPENROUTER_MODEL`** (string, default: `openai/gpt-5`): Model alias or full openrouter identifier.
-- **`OPENROUTER_BASE_URL`** (string, default: `https://openrouter.ai/api/v1`): Endpoint target.
+- **`LLM_PROVIDER`** (string, default: `openrouter`): `openrouter`, `openai`, `ollama`, `vllm`, `lmstudio` or `agentledger`.
+- **`LLM_MODEL`** (string): Model identifier. Defaults to `openai/gpt-5` for `openrouter` only; required for every other provider.
+- **`LLM_BASE_URL`** (string, optional): Endpoint override. Required for `agentledger`.
+- **`LLM_API_KEY`** (SecretStr): Key for the LLM provider. Not needed for `ollama`, `vllm`, `lmstudio` or `agentledger`.
+- **`AGENTLEDGER_CREDENTIAL`** (SecretStr): Sent as the `x-agentledger-credential` header, only by provider `agentledger`.
+- **`HF_TOKEN`** (string, optional): Hugging Face token for downloading local models.
+
+The LLM settings cover the chat model only. Voice transcription and remote embeddings each need their own key (`VOICE_OPENAI_API_KEY`, `RAG_EMBEDDING_API_KEY`).
+
+#### Upgrading from the OpenRouter-only settings
+
+The old names are no longer read. Rename them in your environment and `.env`:
+
+| Old | New |
+| --- | --- |
+| `OPENROUTER_API_KEY` | `LLM_API_KEY` |
+| `OPENROUTER_MODEL` | `LLM_MODEL` |
+| `OPENROUTER_BASE_URL` | `LLM_BASE_URL` |
+| `OPENROUTER_API_KEY` or `OPENAI_API_KEY`, borrowed for Whisper | `VOICE_OPENAI_API_KEY` |
+| `OPENROUTER_API_KEY`, borrowed for embeddings | `RAG_EMBEDDING_API_KEY` |
+| `OPENROUTER_BASE_URL`, borrowed for `openrouter` embeddings | `RAG_EMBEDDING_BASE_URL` |
 
 ### B. RAG System Configuration (`RAGSettings`)
 Declared in [rag.py](../src/nakama_kun/config/rag.py):
@@ -18,7 +36,8 @@ Declared in [rag.py](../src/nakama_kun/config/rag.py):
 - **`RAG_DB_PATH`** (string, default: `.rag`): Directory of persistent vector store data.
 - **`RAG_EMBEDDING_PROVIDER`** (string, default: `local`): `local` (BGE-M3 or ONNX fallback), `openai` or `openrouter`.
 - **`RAG_EMBEDDING_MODEL`** (string, default: `text-embedding-3-small`): OpenAI embedding path.
-- **`RAG_EMBEDDING_API_KEY`** / **`RAG_EMBEDDING_BASE_URL`**: Overrides credentials for OpenAI embedding requests.
+- **`RAG_EMBEDDING_API_KEY`** (string): Required for `openai` or `openrouter` embeddings. No other key is used; without it a warning is logged and the local BGE-M3 provider is used.
+- **`RAG_EMBEDDING_BASE_URL`** (string, optional): Embedding endpoint. Defaults to `https://api.openai.com/v1` for `openai` and `https://openrouter.ai/api/v1` for `openrouter`. The LLM settings are never read.
 - **`RAG_CHUNK_SIZE_LINES`** / **`RAG_CHUNK_OVERLAP_LINES`**: Legacy metrics (replaced by character bounds 800-1200 / 100-200 overlap).
 
 ### C. Experience Memory Configuration (`MemorySettings`)
@@ -55,17 +74,28 @@ In a private chat the chat ID equals your user ID, so add it to both lists. Deni
 
 Earlier versions also rejected a plain comma-separated `TELEGRAM_ALLOWED_CHAT_IDS`; that format now works, and JSON lists still do.
 
+### F. Voice Configuration (`VoiceSettings`)
+Declared in [voice.py](../src/nakama_kun/config/voice.py):
+- **`VOICE_ENABLED`** (boolean, default: `False`): Toggles the voice interface.
+- **`VOICE_OPENAI_API_KEY`** (SecretStr, required for transcription): Key for Whisper speech-to-text. No other key is used, not even `OPENAI_API_KEY`, because the endpoint is configurable.
+- **`VOICE_OPENAI_API_BASE`** (string, default: `https://api.openai.com/v1`): Transcription endpoint.
+- **`VOICE_WHISPER_MODEL`** (string, default: `whisper-1`): Transcription model.
+- **`VOICE_ELEVENLABS_API_KEY`** (SecretStr, required for speech output): ElevenLabs key.
+- **`VOICE_ELEVENLABS_API_BASE`** (string, default: `https://api.elevenlabs.io/v1`): Speech synthesis endpoint.
+- **`VOICE_ELEVENLABS_VOICE_ID`** / **`VOICE_ELEVENLABS_MODEL_ID`**: ElevenLabs voice and model.
+- **`VOICE_AUDIO_DEVICE_INDEX`** (integer, optional): Microphone device index.
+
 ---
 
 ## 2. Configuration Profiles & Examples
 
 ### A. Environment Profile Configuration Example (`.env`)
-Create a `.env` file in the workspace root or parent directories:
+Create a `.env` file in the workspace root or parent directories. [`.env.example`](../.env.example) lists every setting:
 ```bash
 # AI Provider
-OPENROUTER_API_KEY=sk-or-v1-xxxxxx
-OPENROUTER_MODEL=anthropic/claude-3.5-sonnet
-OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+LLM_PROVIDER=openrouter
+LLM_API_KEY=your-llm-api-key
+LLM_MODEL=anthropic/claude-3.5-sonnet
 
 # RAG Configuration
 RAG_ENABLED=true

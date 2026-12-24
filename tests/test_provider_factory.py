@@ -1,0 +1,259 @@
+"""Provider selection from config (issue #20).
+
+Offline: the real SDK client runs against a fake httpx transport, so these
+tests see exactly the URL, headers and body that would leave the machine.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from nakama_kun.ai.config import AISettings
+from nakama_kun.ai.exceptions import AIError, APIKeyNotFoundError, ConfigurationError
+from nakama_kun.ai.factory import create_provider
+from nakama_kun.ai.models.message import Message
+from nakama_kun.orchestration.budget import (
+    BudgetedProvider,
+    TaskBudget,
+    task_budget_scope,
+)
+from nakama_kun.utils.telemetry import TelemetryCollector
+
+MSGS = [Message(role="user", content="hi")]
+CREDENTIAL_HEADER = "x-agentledger-credential"
+GATEWAY = {
+    "llm_provider": "agentledger",
+    "llm_base_url": "http://gateway.test/v1",
+    "llm_model": "some-model",
+    "agentledger_credential": "ledger-secret",
+}
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
+        "AGENTLEDGER_CREDENTIAL",
+        "GATEWAY_CREDENTIAL",
+        "OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+class FakeServer:
+    """Records every outgoing request and answers with one canned response."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.status = 200
+        self.headers: dict[str, str] = {}
+        self.content = json.dumps(
+            {
+                "id": "c",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "served-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        ).encode()
+
+    def stream(self, *texts: str, usage: dict[str, int] | None = None) -> None:
+        base = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m"}
+        chunks: list[dict[str, Any]] = [
+            {**base, "choices": [{"index": 0, "delta": {"content": t}, "finish_reason": None}]}
+            for t in texts
+        ]
+        if usage:
+            chunks.append({**base, "choices": [], "usage": usage})
+        events = [f"data: {json.dumps(c)}\n\n" for c in chunks] + ["data: [DONE]\n\n"]
+        self.headers = {"content-type": "text/event-stream"}
+        self.content = "".join(events).encode()
+
+    @property
+    def body(self) -> dict[str, Any]:
+        payload: dict[str, Any] = json.loads(self.requests[-1].content)
+        return payload
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
+    fake = FakeServer()
+
+    async def handle(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        headers = {"content-type": "application/json", **fake.headers}
+        return httpx.Response(fake.status, headers=headers, content=fake.content)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    return fake
+
+
+def _settings(**values: Any) -> AISettings:
+    return AISettings(_env_file=None, **values)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("values", "url", "model"),
+    [
+        ({"llm_api_key": "k"}, "https://openrouter.ai/api/v1", "openai/gpt-5"),
+        (
+            {"llm_provider": "openai", "llm_api_key": "k", "llm_model": "gpt5"},
+            "https://api.openai.com/v1",
+            "gpt-5",
+        ),
+        ({"llm_provider": "ollama", "llm_model": "claude"}, "http://localhost:11434/v1", "claude"),
+        ({"llm_provider": "vllm", "llm_model": "gpt5"}, "http://localhost:8000/v1", "gpt5"),
+        ({"llm_provider": "lmstudio", "llm_model": "m"}, "http://localhost:1234/v1", "m"),
+        (GATEWAY, "http://gateway.test/v1", "some-model"),
+    ],
+)
+async def test_each_provider_calls_its_url_with_its_model(
+    server: FakeServer, values: dict[str, Any], url: str, model: str
+) -> None:
+    response = await create_provider(_settings(**values)).generate(MSGS)
+
+    assert response.content == "ok"
+    assert str(server.requests[0].url) == f"{url}/chat/completions"
+    assert server.body["model"] == model
+
+
+@pytest.mark.anyio
+async def test_environment_variables_configure_the_gateway(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "AgentLedger")
+    monkeypatch.setenv("LLM_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "some-model")
+    monkeypatch.setenv("AGENTLEDGER_CREDENTIAL", "ledger-secret")
+
+    await create_provider(_settings()).generate(MSGS)
+
+    request = server.requests[0]
+    assert request.url.host == "gateway.test"
+    assert request.headers[CREDENTIAL_HEADER] == "ledger-secret"
+    assert server.body["model"] == "some-model"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"llm_api_key": "k"},
+        {"llm_provider": "openai", "llm_api_key": "k", "llm_model": "m"},
+        {"llm_provider": "ollama", "llm_model": "m"},
+    ],
+)
+async def test_agentledger_credential_never_reaches_another_provider(
+    server: FakeServer, values: dict[str, Any]
+) -> None:
+    provider = create_provider(_settings(agentledger_credential="ledger-secret", **values))
+    await provider.generate(MSGS)
+
+    assert CREDENTIAL_HEADER not in server.requests[0].headers
+    assert "ledger-secret" not in str(server.requests[0].headers)
+
+
+@pytest.mark.anyio
+async def test_gateway_redirect_is_not_followed_with_the_credential(server: FakeServer) -> None:
+    server.status = 307
+    server.headers = {"location": "http://elsewhere.test/v1/chat/completions"}
+
+    with pytest.raises(AIError):
+        await create_provider(_settings(**GATEWAY)).generate(MSGS)
+
+    assert [r.url.host for r in server.requests] == ["gateway.test"]
+
+
+@pytest.mark.anyio
+async def test_keyless_provider_does_not_borrow_the_openai_key(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-host-secret")
+
+    await create_provider(_settings(llm_provider="ollama", llm_model="m")).generate(MSGS)
+
+    assert "sk-host-secret" not in str(server.requests[0].headers)
+
+
+@pytest.mark.parametrize(
+    ("values", "variable"),
+    [
+        ({"llm_provider": "nope"}, "LLM_PROVIDER"),
+        ({"llm_provider": "openai", "llm_api_key": "k"}, "LLM_MODEL"),
+        ({**GATEWAY, "llm_base_url": None}, "LLM_BASE_URL"),
+        ({**GATEWAY, "agentledger_credential": None}, "AGENTLEDGER_CREDENTIAL"),
+    ],
+)
+def test_incomplete_configuration_names_the_variable_to_set(
+    values: dict[str, Any], variable: str
+) -> None:
+    with pytest.raises(ConfigurationError, match=variable):
+        create_provider(_settings(**values))
+
+
+@pytest.mark.anyio
+async def test_missing_key_is_reported_on_first_use_without_a_request(server: FakeServer) -> None:
+    provider = create_provider(_settings(llm_provider="openai", llm_model="m"))
+
+    with pytest.raises(APIKeyNotFoundError, match="openai.*LLM_API_KEY"):
+        await provider.generate(MSGS)
+
+    assert server.requests == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        ({"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}, (11, 7)),
+        (None, (0, 2)),  # server sends no usage: fall back to the chunk count
+    ],
+)
+async def test_streaming_records_reported_usage(
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    usage: dict[str, int] | None,
+    expected: tuple[int, int],
+) -> None:
+    events: list[Any] = []
+    monkeypatch.setattr(TelemetryCollector, "emit", lambda self, event: events.append(event))
+    server.stream("Hel", "lo", usage=usage)
+    provider = create_provider(_settings(llm_provider="vllm", llm_model="m"))
+
+    text = [chunk async for chunk in provider.generate_stream(MSGS)]
+
+    assert text == ["Hel", "lo"]
+    assert server.body["stream_options"] == {"include_usage": True}
+    (event,) = events
+    assert event.provider == "vllm"
+    assert (event.input_tokens, event.output_tokens) == expected
+
+
+@pytest.mark.anyio
+async def test_openai_output_cap_uses_the_parameter_its_reasoning_models_accept(
+    server: FakeServer,
+) -> None:
+    provider = create_provider(
+        _settings(llm_provider="openai", llm_api_key="k", llm_model="gpt5")
+    )
+    budget = TaskBudget(max_output_tokens_per_call=77)
+
+    with task_budget_scope(budget):
+        await BudgetedProvider(provider, budget).generate(MSGS)
+
+    assert server.body["max_completion_tokens"] == 77
+    assert "max_tokens" not in server.body

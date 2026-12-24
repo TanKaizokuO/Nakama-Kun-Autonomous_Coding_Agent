@@ -14,6 +14,11 @@ from nakama_kun.rag.indexer import Indexer
 from nakama_kun.rag.retriever import Retriever
 from nakama_kun.rag.vector_store import ChromaVectorStore, DocumentChunk, VectorStore
 
+_EMBEDDING_BASE_URLS = {
+    "openai": "https://api.openai.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
 _embedding_provider_cache: EmbeddingProvider | None = None
 _embedding_provider_lock = threading.Lock()
 
@@ -44,29 +49,17 @@ def get_embedding_provider(settings: RAGSettings) -> EmbeddingProvider:
     with _embedding_provider_lock:
         if _embedding_provider_cache is None:
             provider_type = settings.rag_embedding_provider.lower()
-            if provider_type in ("openai", "openrouter"):
+            if provider_type in _EMBEDDING_BASE_URLS:
+                # Only the RAG key: the LLM key may belong to a different service.
                 api_key = settings.rag_embedding_api_key
-                # Fall back to general OpenRouter config if RAG credentials are blank
-                if not api_key:
-                    from nakama_kun.ai.config import AISettings
-                    ai_settings = AISettings()
-                    if ai_settings.openrouter_api_key:
-                        api_key = ai_settings.openrouter_api_key.get_secret_value()
-
-                base_url = settings.rag_embedding_base_url
-                if not base_url and provider_type == "openrouter":
-                    from nakama_kun.ai.config import AISettings
-                    ai_settings = AISettings()
-                    base_url = ai_settings.openrouter_base_url
-
                 if not api_key:
                     from loguru import logger
-                    logger.warning("RAG embedding API key not found. Falling back to local BGEM3 embedding provider.")
+                    logger.warning("RAG_EMBEDDING_API_KEY is not set. Falling back to local BGEM3 embedding provider.")
                     _embedding_provider_cache = BGEM3EmbeddingProvider()
                 else:
                     _embedding_provider_cache = OpenAIEmbeddingProvider(
                         api_key=api_key,
-                        base_url=base_url,
+                        base_url=settings.rag_embedding_base_url or _EMBEDDING_BASE_URLS[provider_type],
                         model=settings.rag_embedding_model,
                     )
             else:

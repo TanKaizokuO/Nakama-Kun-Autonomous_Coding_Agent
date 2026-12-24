@@ -9,7 +9,7 @@ from fastapi import WebSocket
 from loguru import logger
 
 from nakama_kun.ai.config import AISettings
-from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+from nakama_kun.ai.factory import create_provider
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
 from nakama_kun.memory import get_memory_repository
@@ -88,7 +88,7 @@ class WebServiceContext:
         
         # 1. AI Stack
         self.settings = AISettings()
-        self.provider = OpenRouterProvider(self.settings)
+        self.provider = create_provider(self.settings)
         self.chat_service = ChatService(self.provider)
         self.planner_service = PlannerService(self.chat_service)
         

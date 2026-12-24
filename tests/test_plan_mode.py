@@ -99,7 +99,7 @@ class TestPlannerService:
         chat_service = MagicMock()
         chat_service.provider = MagicMock()
         chat_service.provider.settings = MagicMock()
-        chat_service.provider.settings.openrouter_model = "test-model"
+        chat_service.provider.settings.model = "test-model"
 
         # Mock LLM response representing structured plan
         raw_plan = (
@@ -145,7 +145,7 @@ class TestPlanMode:
         chat_service = MagicMock()
         chat_service.provider = MagicMock()
         chat_service.provider.settings = MagicMock()
-        chat_service.provider.settings.openrouter_model = "test-model"
+        chat_service.provider.settings.model = "test-model"
         pending = list(responses)
 
         async def _stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[str]:
