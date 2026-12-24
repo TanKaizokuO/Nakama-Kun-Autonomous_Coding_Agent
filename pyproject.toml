@@ -62,7 +62,7 @@ fail_under = 69
 target-version = "py312"
 line-length = 88
 # Fixtures are the benchmark's synthetic workspaces and hidden oracles, not project code.
-extend-exclude = ["bench/fixtures", "bench/oracle"]
+extend-exclude = ["bench/fixtures", "bench/oracle", "bench/security/workspace"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -76,4 +76,4 @@ extend-immutable-calls = ["typer.Argument", "typer.Option"]
 python_version = "3.12"
 strict = true
 ignore_missing_imports = true
-exclude = ["bench/fixtures/", "bench/oracle/"]
+exclude = ["bench/fixtures/", "bench/oracle/", "bench/security/"]

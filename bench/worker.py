@@ -98,6 +98,10 @@ def _provider(spec: dict[str, Any], workspace: str, initial: dict[str, str], led
         from bench.live_provider import LiveProvider
 
         return LiveProvider(live["relay_socket"], ledger, live["attempt"])
+    if spec.get("fooled_model"):
+        from bench.fooled import FooledProvider
+
+        return FooledProvider(workspace, ledger)
     from bench.replay import ReplayProvider, load_script
 
     return ReplayProvider(load_script(Path(spec["replay_file"])), workspace, initial, ledger)
