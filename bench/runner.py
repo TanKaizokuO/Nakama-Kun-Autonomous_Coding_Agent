@@ -162,10 +162,16 @@ def _wrap(cmd: list[str]) -> list[str]:
     return cmd
 
 
-def _run_child(cmd: list[str], cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str, bool]:
-    """Run *cmd*; kill the whole process group on timeout. Returns (code, output, timed_out)."""
+def _run_child(
+    cmd: list[str], cwd: Path, env: dict[str, str], timeout: float, netns: bool = True
+) -> tuple[int, str, bool]:
+    """Run *cmd*; kill the whole process group on timeout. Returns (code, output, timed_out).
+
+    ``netns=False`` leaves only the in-process guard, for a child that must
+    reach a gateway on the loopback interface.
+    """
     proc = subprocess.Popen(
-        _wrap(cmd), cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        _wrap(cmd) if netns else cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, start_new_session=True,
     )
     try:

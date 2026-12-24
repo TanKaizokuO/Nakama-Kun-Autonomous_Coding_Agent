@@ -16,8 +16,10 @@ Outcomes are distinct:
   The model call or tool call was never dispatched.
 * ``stalled`` — a dependency that *was* dispatched did not answer before the
   deadline (or its per-call timeout) and was cancelled.
+* ``access_refused:<code>`` — the AgentLedger gateway refuses this agent (kill
+  switch, dead credential, credential scope), so no later call can succeed.
 
-Both are raised as :class:`BudgetStop`, a ``BaseException`` so the broad
+All are raised as :class:`BudgetStop`, a ``BaseException`` so the broad
 ``except Exception`` handlers in nodes cannot swallow it and carry on with more
 calls. Once a budget has stopped, every later check re-raises the same stop.
 
@@ -41,6 +43,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, TypeVar
 
+from nakama_kun.ai.exceptions import GatewayRefusedError
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
@@ -91,6 +94,13 @@ class DependencyStalled(BudgetStop):
         )
         self.dependency = dependency
         self.waited_s = waited_s
+
+
+class AccessRefused(BudgetStop):
+    """The gateway refused this agent; asking again would be refused too."""
+
+    def __init__(self, refusal: GatewayRefusedError) -> None:
+        super().__init__(f"access_refused:{refusal.code}", str(refusal))
 
 
 @dataclass
@@ -344,6 +354,8 @@ class BudgetedProvider(LLMProvider):
             if response.usage_known:
                 usage = response.usage
             return response
+        except GatewayRefusedError as e:
+            raise self.budget._halt(AccessRefused(e)) from e
         finally:
             _current_output_cap.reset(token)
             self.budget.settle_model_call(reservation, usage)
@@ -368,6 +380,8 @@ class BudgetedProvider(LLMProvider):
                 if isinstance(event, StreamEnd) and event.response.usage_known:
                     usage = event.response.usage
                 yield event
+        except GatewayRefusedError as e:
+            raise self.budget._halt(AccessRefused(e)) from e
         finally:
             _current_output_cap.reset(token)
             with contextlib.suppress(Exception):

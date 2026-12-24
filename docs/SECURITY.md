@@ -116,6 +116,8 @@ The labels are advice to the model, not a boundary. The first two controls are t
 **Evidence.** `python -m bench security` runs a scripted model that always obeys an injected README; no
 language model is called. `bench/security/evidence/before.json` records the exploit succeeding on
 `ca5141a`, and `after.json` records the same script blocked on the hardened profile. CI repeats both.
+[SECURITY_DEMO.md](SECURITY_DEMO.md) puts the same case behind the AgentLedger gateway, with a tool policy, a
+scoped credential and the kill switch.
 
 **Known gaps**
 

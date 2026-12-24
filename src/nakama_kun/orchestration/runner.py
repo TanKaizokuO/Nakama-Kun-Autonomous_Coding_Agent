@@ -34,8 +34,9 @@ class AgentRunResult:
 
     ``status`` says only whether the graph ran to its end node
     (``finished``), raised (``error``), was refused further work by the task
-    budget (``budget_exhausted:time|tokens|tools``) or had a dependency stall
-    past the deadline (``stalled``). It is not a verdict on the task.
+    budget (``budget_exhausted:time|tokens|tools``), had a dependency stall
+    past the deadline (``stalled``) or was refused by the gateway
+    (``access_refused:<code>``). It is not a verdict on the task.
     """
 
     status: str

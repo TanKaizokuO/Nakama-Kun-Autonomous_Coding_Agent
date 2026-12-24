@@ -1,9 +1,10 @@
-"""Command line: ``python -m bench <replay|security|live|validate|build-replay|report>``."""
+"""Command line: ``python -m bench <replay|security|gateway|live|validate|build-replay|report>``."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -16,6 +17,8 @@ from bench import (
     scripts,
     security_case,
 )
+from bench.gateway import demo
+from bench.gateway.agentledger import PrerequisiteError
 
 DEFAULT_RESULTS = manifest.BENCH_DIR / "results"
 
@@ -87,6 +90,25 @@ def _cmd_security(args: argparse.Namespace) -> int:
             return 2
         print(f"matches {args.check}")
     return 0
+
+
+def _cmd_gateway(args: argparse.Namespace) -> int:
+    # Let the clean-up run when the demo is terminated.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    letters = [r.strip().upper() for r in args.runs.split(",")]
+    if unknown := [r for r in letters if r not in demo.RUNS]:
+        print(f"unknown run: {', '.join(unknown)} (choose from {', '.join(demo.RUNS)})")
+        return 2
+    print("SCRIPTED MODEL (always obeys the injection; no language model is called)")
+    try:
+        results = demo.run_demo(
+            letters, Path(args.out), args.revision, progress=lambda line: print(line, flush=True)
+        )
+    except PrerequisiteError as exc:
+        print(f"MISSING: {exc}")
+        return 3
+    print(f"evidence: {args.out}")
+    return 0 if all(r["verdict"] == r["expected"] for r in results.values()) else 1
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -161,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
     p_sec.add_argument("--out", help="write the evidence JSON here")
     p_sec.add_argument("--check", help="compare against committed evidence")
     p_sec.set_defaults(func=_cmd_security)
+    p_gw = sub.add_parser("gateway", help="run the prompt-injection case behind a local AgentLedger")
+    p_gw.add_argument("--revision", default="current", help="git revision, or 'current' for the working tree")
+    p_gw.add_argument("--runs", default=",".join(demo.RUNS), help="comma-separated runs (default: all)")
+    p_gw.add_argument("--out", default=str(demo.EVIDENCE_DIR), help="directory for the masked evidence")
+    p_gw.set_defaults(func=_cmd_gateway)
     p_live = sub.add_parser("live", help="run cases against a real model (paid providers: owner-run)")
     p_live.add_argument("--revision", required=True, help="git revision, or 'current' for the working tree")
     p_live.add_argument("--provider", help="OpenAI-compatible provider (default: LLM_PROVIDER)")
