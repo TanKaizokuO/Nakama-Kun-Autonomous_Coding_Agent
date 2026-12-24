@@ -456,7 +456,8 @@ def test_build_child_env_is_an_allowlist() -> None:
 async def test_secret_sentinel_is_not_inherited_or_logged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPENROUTER_API_KEY", SENTINEL)
+    monkeypatch.setenv("LLM_API_KEY", SENTINEL)
+    monkeypatch.setenv("AGENTLEDGER_CREDENTIAL", SENTINEL)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", SENTINEL)
     lines: list[str] = []
     sink = logger.add(lambda m: lines.append(str(m)), level="DEBUG")

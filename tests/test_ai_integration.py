@@ -6,48 +6,58 @@ import pytest
 
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.exceptions import (
+    AIError,
     APIKeyNotFoundError,
+    InvalidModelError,
     NetworkError,
     RateLimitError,
 )
 from nakama_kun.ai.models.message import Message
-from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+from nakama_kun.ai.providers.openai_compatible import OpenAICompatibleProvider
 from nakama_kun.ai.services.chat_service import ChatService
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Clear environment variables to ensure hermetic tests."""
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
-    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
+    for name in (
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
+        "AGENTLEDGER_CREDENTIAL",
+        "GATEWAY_CREDENTIAL",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_ai_settings_default() -> None:
-    settings = AISettings(_env_file=None, openrouter_api_key="secret-key")
-    assert settings.openrouter_model == "openai/gpt-5"
+    settings = AISettings(_env_file=None, llm_api_key="secret-key")
     assert settings.model == "openai/gpt-5"
+    assert settings.base_url == "https://openrouter.ai/api/v1"
 
 
 def test_ai_settings_aliases() -> None:
-    settings = AISettings(
-        _env_file=None, openrouter_api_key="secret-key", openrouter_model="gpt5"
-    )
-    # The property should map 'gpt5' -> 'openai/gpt-5' via registry
-    assert settings.model == "openai/gpt-5"
+    settings = AISettings(_env_file=None, llm_api_key="secret-key", llm_model="claude")
+    # The property should map the friendly name via the registry
+    assert settings.model == "anthropic/claude-sonnet-4"
 
 
 def test_missing_api_key() -> None:
-    settings = AISettings(_env_file=None, openrouter_api_key=None)
-    provider = OpenRouterProvider(settings)
-    with pytest.raises(APIKeyNotFoundError) as exc_info:
-        _ = provider.client
-    assert "OpenAI API key not found" in str(exc_info.value)
+    settings = AISettings(_env_file=None, llm_api_key=None)
+    provider = OpenAICompatibleProvider(settings)
+
+    async def run_test() -> None:
+        # Raised as itself, not wrapped into a generic AIError.
+        with pytest.raises(APIKeyNotFoundError, match="openrouter.*LLM_API_KEY"):
+            await provider.generate([Message(role="user", content="Ping")])
+
+    asyncio.run(run_test())
 
 
 def test_chat_service_chat_flow() -> None:
-    settings = AISettings(_env_file=None, openrouter_api_key="test-key")
-    provider = OpenRouterProvider(settings)
+    settings = AISettings(_env_file=None, llm_api_key="test-key")
+    provider = OpenAICompatibleProvider(settings)
 
     # Mock provider generate
     mock_response = MagicMock()
@@ -81,40 +91,40 @@ def test_chat_service_chat_flow() -> None:
     asyncio.run(run_test())
 
 
-def test_provider_exception_mapping() -> None:
-    settings = AISettings(_env_file=None, openrouter_api_key="test-key")
-    provider = OpenRouterProvider(settings)
+def _status_error(cls: type[openai.APIStatusError]) -> openai.APIStatusError:
+    return cls(message="boom", response=MagicMock(), body=None)
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (_status_error(openai.RateLimitError), RateLimitError),
+        (openai.APIConnectionError(message="Conn error", request=MagicMock()), NetworkError),
+        (_status_error(openai.AuthenticationError), APIKeyNotFoundError),
+        (_status_error(openai.NotFoundError), InvalidModelError),
+        (_status_error(openai.InternalServerError), AIError),
+        (ValueError("boom"), AIError),
+    ],
+)
+def test_provider_exception_mapping(raised: Exception, expected: type[AIError]) -> None:
+    settings = AISettings(_env_file=None, llm_api_key="test-key")
+    provider = OpenAICompatibleProvider(settings)
 
     # We mock the internal AsyncOpenAI client
     mock_client = MagicMock()
-    mock_completions = MagicMock()
-
-    # Rate limit error mapping
-    mock_completions.create = AsyncMock(
-        side_effect=openai.RateLimitError(
-            message="Rate limit exceeded",
-            response=MagicMock(),
-            body=None,
-        )
-    )
-    mock_client.chat.completions = mock_completions
+    mock_client.chat.completions.create = AsyncMock(side_effect=raised)
     provider._client = mock_client
+    messages = [Message(role="user", content="Ping")]
 
-    async def run_rate_limit() -> None:
-        with pytest.raises(RateLimitError):
-            await provider.generate([Message(role="user", content="Ping")])
+    async def stream() -> None:
+        async for _ in provider.generate_stream(messages):
+            pass
 
-    asyncio.run(run_rate_limit())
+    async def run_test() -> None:
+        for call in (provider.generate(messages), stream(), provider.verify_connectivity()):
+            with pytest.raises(AIError) as exc_info:
+                await call
+            assert type(exc_info.value) is expected
+            assert "openrouter" in str(exc_info.value)
 
-    # API connection error mapping
-    mock_completions.create = AsyncMock(
-        side_effect=openai.APIConnectionError(
-            message="Conn error", request=MagicMock()
-        )
-    )
-
-    async def run_conn_error() -> None:
-        with pytest.raises(NetworkError):
-            await provider.generate([Message(role="user", content="Ping")])
-
-    asyncio.run(run_conn_error())
+    asyncio.run(run_test())

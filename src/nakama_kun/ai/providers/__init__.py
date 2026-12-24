@@ -1,7 +1,9 @@
-from nakama_kun.ai.providers.base_provider import BaseProvider
-from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+from nakama_kun.ai.providers.openai_compatible import (
+    OpenAICompatibleProvider,
+    to_openai_messages,
+)
 
 __all__ = [
-    "BaseProvider",
-    "OpenRouterProvider",
+    "OpenAICompatibleProvider",
+    "to_openai_messages",
 ]

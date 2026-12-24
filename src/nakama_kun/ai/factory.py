@@ -1,0 +1,22 @@
+"""Builds the LLM provider selected by the configuration."""
+
+from nakama_kun.ai.config import AISettings
+from nakama_kun.ai.interfaces import LLMProvider
+from nakama_kun.ai.providers.openai_compatible import (
+    OpenAICompatibleProvider,
+    gateway_headers,
+)
+
+
+def create_provider(settings: AISettings) -> LLMProvider:
+    """
+    Return the provider for ``settings.llm_provider``.
+
+    Raises:
+        ConfigurationError: The provider is unknown, or its model, base URL or
+            gateway credential is missing. A missing API key is only reported
+            on first use.
+    """
+    # Resolve everything that can be misconfigured now, so it fails at startup.
+    _ = (gateway_headers(settings), settings.model, settings.base_url)
+    return OpenAICompatibleProvider(settings)

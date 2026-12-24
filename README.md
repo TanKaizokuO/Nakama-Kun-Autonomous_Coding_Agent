@@ -159,14 +159,30 @@ cp .env.example .env
 
 Open `.env` and fill in your keys:
 ```ini
-OPENROUTER_API_KEY="your-openrouter-key"
+LLM_PROVIDER="openrouter"                        # or openai, ollama, vllm, lmstudio, agentledger
+LLM_API_KEY="your-llm-api-key"                   # Not needed for ollama, vllm, lmstudio, agentledger
+# LLM_MODEL="openai/gpt-5"                       # Required unless the provider is openrouter
+# LLM_BASE_URL="http://localhost:8000/v1"        # Optional; required for agentledger
 TELEGRAM_BOT_TOKEN="your-telegram-bot-token"    # Optional, for Telegram Bot mode
 TELEGRAM_ALLOWED_CHAT_IDS="1001"                 # Telegram: allowed chats (empty denies all)
 TELEGRAM_ALLOWED_USER_IDS="1001"                 # Telegram: allowed senders (empty denies all)
-DATABASE_URL="sqlite:///nakama_memory.db"
-ELEVENLABS_API_KEY="your-elevenlabs-key"         # Optional, for Voice Mode TTS
-OPENAI_API_KEY="your-openai-key"                 # Optional, for Whisper STT
+VOICE_ELEVENLABS_API_KEY="your-elevenlabs-key"   # Optional, for Voice Mode TTS
+VOICE_OPENAI_API_KEY="your-openai-key"           # Required for Voice Mode STT (Whisper)
+RAG_EMBEDDING_API_KEY="your-embedding-key"       # Required for openai/openrouter embeddings
 ```
+
+Voice transcription and remote embeddings need their own keys: neither uses `LLM_API_KEY`, and transcription does not use `OPENAI_API_KEY` either. Without `RAG_EMBEDDING_API_KEY`, embeddings stay local. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for every setting.
+
+**Upgrading?** The old names are no longer read:
+
+| Old | New |
+| --- | --- |
+| `OPENROUTER_API_KEY` | `LLM_API_KEY` |
+| `OPENROUTER_MODEL` | `LLM_MODEL` |
+| `OPENROUTER_BASE_URL` | `LLM_BASE_URL` |
+| `OPENROUTER_API_KEY` or `OPENAI_API_KEY`, borrowed for Whisper | `VOICE_OPENAI_API_KEY` |
+| `OPENROUTER_API_KEY`, borrowed for embeddings | `RAG_EMBEDDING_API_KEY` |
+| `OPENROUTER_BASE_URL`, borrowed for `openrouter` embeddings | `RAG_EMBEDDING_BASE_URL` |
 
 ---
 
@@ -329,8 +345,10 @@ Nakama-kun supports fully hands-free voice interaction via a pluggable STT/TTS p
 
 ### Configuration (`VoiceSettings`)
 ```ini
-VOICE_AUDIO_DEVICE_INDEX=0           # Microphone device index
-ELEVENLABS_VOICE_ID="your-voice-id"  # ElevenLabs voice to use
+VOICE_OPENAI_API_KEY="your-openai-key"      # Whisper transcription
+VOICE_ELEVENLABS_API_KEY="your-elevenlabs-key"
+VOICE_AUDIO_DEVICE_INDEX=0                  # Microphone device index
+VOICE_ELEVENLABS_VOICE_ID="your-voice-id"   # ElevenLabs voice to use
 ```
 
 ---

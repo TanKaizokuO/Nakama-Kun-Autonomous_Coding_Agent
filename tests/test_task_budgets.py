@@ -18,7 +18,7 @@ from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
-from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+from nakama_kun.ai.providers.openai_compatible import OpenAICompatibleProvider
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.mcp.client import MCPClient
 from nakama_kun.orchestration.budget import (
@@ -54,7 +54,7 @@ class FakeProvider(LLMProvider):
         stall: bool = False,
         tool_call: str | None = None,
     ) -> None:
-        self.settings = AISettings(_env_file=None, openrouter_api_key=None)
+        self.settings = AISettings(_env_file=None, llm_api_key=None)
         self.calls = 0
         self.usage = usage
         self.stall = stall
@@ -235,7 +235,7 @@ def test_output_cap_shrinks_to_the_remaining_allowance() -> None:
 
 
 @pytest.mark.anyio
-async def test_openrouter_generation_is_capped_to_the_reservation() -> None:
+async def test_generation_is_capped_to_the_reservation() -> None:
     captured: list[dict[str, Any]] = []
 
     class _Completions:
@@ -247,7 +247,9 @@ async def test_openrouter_generation_is_capped_to_the_reservation() -> None:
         class chat:  # noqa: N801
             completions = _Completions()
 
-    provider = OpenRouterProvider(AISettings(_env_file=None, openrouter_api_key="x"))
+    provider = OpenAICompatibleProvider(
+        AISettings(_env_file=None, llm_provider="openrouter", llm_api_key="x")
+    )
     provider._client = _Client()  # type: ignore[assignment]
     budget = TaskBudget(max_output_tokens_per_call=77)
     with pytest.raises(Exception, match="offline"):

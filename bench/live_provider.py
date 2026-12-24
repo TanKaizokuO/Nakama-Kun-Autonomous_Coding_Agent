@@ -4,8 +4,8 @@ Runs inside the sandboxed worker, which has no network and no API key. Each
 ``generate`` sends the converted messages and tools over the relay's Unix
 socket; the relay adds the model id and pinned settings, enforces the spend
 cap and calls OpenRouter. Message conversion and response parsing follow the
-app's own ``OpenRouterProvider`` (its ``_convert_messages`` is reused), and
-errors map to the app's provider exceptions so the app handles them as it
+app's own ``OpenAICompatibleProvider`` (its ``to_openai_messages`` is reused),
+and errors map to the app's provider exceptions so the app handles them as it
 would in production. The production provider abstraction is not modified.
 """
 
@@ -32,7 +32,7 @@ from nakama_kun.ai.exceptions import (
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
-from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+from nakama_kun.ai.providers.openai_compatible import to_openai_messages
 
 RELAY_TIMEOUT_S = 240.0
 
@@ -89,7 +89,6 @@ def _raise_for(reply: dict[str, Any]) -> None:
 class LiveProvider(LLMProvider):
     def __init__(self, socket_path: str, ledger: Ledger, attempt: str) -> None:
         self.settings = AISettings()
-        self._converter = OpenRouterProvider(self.settings)
         self._socket = socket_path
         self._ledger = ledger
         self._attempt = attempt
@@ -115,7 +114,7 @@ class LiveProvider(LLMProvider):
             "attempt": self._attempt,
             "output_cap": cap,
             "payload": {
-                "messages": self._converter._convert_messages(messages),
+                "messages": to_openai_messages(messages),
                 "tools": tools or None,
                 "tool_choice": tool_choice,
             },

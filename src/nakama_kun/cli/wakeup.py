@@ -21,11 +21,13 @@ from __future__ import annotations
 import sys
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
 from nakama_kun.ai.config import AISettings
-from nakama_kun.ai.providers.openrouter_provider import OpenRouterProvider
+from nakama_kun.ai.exceptions import ConfigurationError
+from nakama_kun.ai.factory import create_provider
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.config import get_default_config
 from nakama_kun.core.constants import APP_VERSION, CURRENT_PHASE, NavSignal
@@ -87,6 +89,9 @@ def wakeup_command() -> None:
 
     except KeyboardInterrupt:
         _graceful_interrupt()
+    except ConfigurationError as exc:
+        console.print(f"\n[bold red]Configuration error: {escape(str(exc))}[/bold red]\n")
+        sys.exit(1)
     except Exception as exc:  # noqa: BLE001
         _handle_unexpected_error(exc)
 
@@ -109,7 +114,7 @@ def _build_router() -> Router:
 
     # Phase 3 Dependency Injection
     settings = AISettings()
-    provider = OpenRouterProvider(settings)
+    provider = create_provider(settings)
     chat_service = ChatService(provider)
 
     agent_mode = AgentMode(chat_service)

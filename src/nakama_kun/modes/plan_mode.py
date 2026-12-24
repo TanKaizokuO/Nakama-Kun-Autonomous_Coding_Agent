@@ -112,7 +112,7 @@ class PlanMode(BaseMode):
                     console.print("\n[bold yellow]nakama_kun Planner:[/bold yellow]")
                     console.print(
                         f"[bold dim]Model: "
-                        f"{self._chat_service.provider.settings.openrouter_model}"
+                        f"{self._chat_service.provider.settings.model}"
                         f"[/bold dim]\n"
                     )
                     console.print("[italic dim]Thinking...[/italic dim]")

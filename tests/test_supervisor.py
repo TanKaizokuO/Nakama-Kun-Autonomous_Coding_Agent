@@ -153,7 +153,7 @@ async def test_supervisor_dynamic_routing_and_workflow(tmp_path: Path) -> None:
     chat_service = MagicMock()
     chat_service.provider = MagicMock()
     chat_service.provider.settings = MagicMock()
-    chat_service.provider.settings.openrouter_model = "test-model"
+    chat_service.provider.settings.model = "test-model"
 
     # Define dynamic scheduling decisions for: Retriever -> Coder -> Reviewer (approved) -> done
     decisions = [

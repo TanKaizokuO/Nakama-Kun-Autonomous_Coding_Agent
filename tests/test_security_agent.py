@@ -138,7 +138,7 @@ async def test_security_workflow_integration() -> None:
     chat_service = MagicMock()
     chat_service.provider = MagicMock()
     chat_service.provider.settings = MagicMock()
-    chat_service.provider.settings.openrouter_model = "test-model"
+    chat_service.provider.settings.model = "test-model"
 
     mock_plan_text = """Goal: Test task
     Target Files/Modules: []

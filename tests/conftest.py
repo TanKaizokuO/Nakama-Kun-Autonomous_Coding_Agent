@@ -14,7 +14,11 @@ from loguru import logger
 
 # Credentials and mode switches a developer shell may export; tests start without them.
 _HOST_ENV_NAMES = (
-    "OPENROUTER_API_KEY",
+    "LLM_PROVIDER",
+    "LLM_MODEL",
+    "LLM_BASE_URL",
+    "LLM_API_KEY",
+    "AGENTLEDGER_CREDENTIAL",
     "OPENAI_API_KEY",
     "RAG_EMBEDDING_API_KEY",
     "HF_TOKEN",
@@ -24,6 +28,7 @@ _HOST_ENV_NAMES = (
     "TELEGRAM_ALLOWED_CHAT_IDS",
     "TELEGRAM_ALLOWED_USER_IDS",
     "ELEVENLABS_API_KEY",
+    "VOICE_OPENAI_API_KEY",
     "POSTGRES_HOST",
     "POSTGRES_PORT",
     "POSTGRES_USER",

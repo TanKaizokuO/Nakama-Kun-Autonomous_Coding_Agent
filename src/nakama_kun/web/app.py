@@ -125,7 +125,7 @@ async def get_status() -> dict[str, Any]:
         
     return {
         "workspace_root": ctx.workspace_root,
-        "model": ctx.settings.openrouter_model,
+        "model": ctx.settings.model,
         "rag_enabled": ctx.vector_store is not None,
         "rag_db_path": getattr(ctx.vector_store, "db_path", None) if ctx.vector_store else None,
         "tools": ctx.tool_registry.names(),

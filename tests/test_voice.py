@@ -40,21 +40,25 @@ async def test_whisper_stt_success(voice_settings: VoiceSettings) -> None:
             result = await stt.transcribe("dummy_path.wav")
             assert result == "Hello world"
             mock_client.audio.transcriptions.create.assert_called_once()
+        mock_openai_class.assert_called_once_with(
+            api_key="mock-openai-key",
+            base_url=voice_settings.voice_openai_api_base,
+        )
 
 
 @pytest.mark.anyio
-async def test_whisper_stt_missing_api_key() -> None:
-    settings = VoiceSettings()
-    settings.voice_openai_api_key = None
-    stt = WhisperSTT(settings)
+async def test_whisper_stt_never_borrows_another_services_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VOICE_OPENAI_API_KEY", raising=False)
+    for name in ("LLM_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(name, "other-service-key")
+    stt = WhisperSTT(VoiceSettings())
 
-    with patch("os.getenv", return_value=None), patch("nakama_kun.ai.config.AISettings") as mock_ai:
-        mock_ai_instance = MagicMock()
-        mock_ai_instance.openrouter_api_key = None
-        mock_ai.return_value = mock_ai_instance
-        
-        with pytest.raises(APIKeyNotFoundError):
+    with patch("nakama_kun.voice.whisper_stt.AsyncOpenAI") as mock_openai_class:
+        with pytest.raises(APIKeyNotFoundError, match="VOICE_OPENAI_API_KEY"):
             await stt.transcribe("dummy.wav")
+        mock_openai_class.assert_not_called()
 
 
 @pytest.mark.anyio

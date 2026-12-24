@@ -7,6 +7,7 @@ import webbrowser
 import uvicorn
 from loguru import logger
 
+from nakama_kun.ai.exceptions import ConfigurationError
 from nakama_kun.web.app import app
 from nakama_kun.web.auth import LOOPBACK_HOSTS, loopback_allowed_hosts, session_manager
 from nakama_kun.web.service_wiring import get_web_context
@@ -42,7 +43,10 @@ def run_web_server(
         session_manager.configure_allowed_hosts({f"{_url_host(host)}:{port}"})
     bootstrap_code = session_manager.reset()
 
-    context = get_web_context(workspace_root)
+    try:
+        context = get_web_context(workspace_root)
+    except ConfigurationError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from exc
     scheme = "https" if tls else "http"
     # The URL carries no credential: no query string, no fragment.
     url = f"{scheme}://{_url_host(host)}:{port}/"

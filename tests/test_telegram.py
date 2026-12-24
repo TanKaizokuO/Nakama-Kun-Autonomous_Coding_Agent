@@ -143,6 +143,28 @@ async def test_status_handler(mock_settings_cls: MagicMock) -> None:
 
 @pytest.mark.anyio
 @patch("nakama_kun.telegram.handlers.TelegramSettings")
+async def test_status_reports_configured_endpoint_without_credentials(
+    mock_settings_cls: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_settings_cls.return_value.telegram_allowed_chat_ids = {12345}
+    mock_settings_cls.return_value.telegram_allowed_user_ids = {777}
+    monkeypatch.setenv("LLM_MODEL", "acme/model-1")
+    monkeypatch.setenv(
+        "LLM_BASE_URL", "https://user:pw-sentinel@llm.example:8443/v1?token=query-sentinel"
+    )
+    monkeypatch.setenv("LLM_API_KEY", "key-sentinel")
+    update, context = _ask_update_and_context()
+
+    await status_handler(update, context)
+
+    text = context.bot.send_message.call_args.kwargs["text"]
+    assert "acme/model-1" in text
+    assert "https://llm.example:8443/v1" in text
+    assert "sentinel" not in text
+
+
+@pytest.mark.anyio
+@patch("nakama_kun.telegram.handlers.TelegramSettings")
 @patch("nakama_kun.telegram.handlers._run_ask_logic")
 async def test_ask_handler_no_args(mock_run_ask: MagicMock, mock_settings_cls: MagicMock) -> None:
     mock_settings = MagicMock()
@@ -217,7 +239,7 @@ def _patch_ai_stack(chat_service: MagicMock, planner_service: MagicMock | None =
             lambda *a, **k: contextlib.nullcontext(),
         ))
     stack.enter_context(patch("nakama_kun.ai.config.AISettings"))
-    stack.enter_context(patch("nakama_kun.ai.providers.openrouter_provider.OpenRouterProvider"))
+    stack.enter_context(patch("nakama_kun.ai.factory.create_provider"))
     stack.enter_context(
         patch("nakama_kun.ai.services.chat_service.ChatService", return_value=chat_service)
     )
@@ -231,6 +253,18 @@ def _patch_ai_stack(chat_service: MagicMock, planner_service: MagicMock | None =
     stack.enter_context(patch("nakama_kun.memory.get_memory_repository"))
     stack.enter_context(patch("nakama_kun.workspace.context.WorkspaceContextBuilder"))
     return stack
+
+
+@pytest.mark.anyio
+async def test_ask_logic_tells_user_about_unknown_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "no-such-provider")
+    update, context = _ask_update_and_context()
+
+    await _run_ask_logic("hi", update, context)
+
+    assert "no-such-provider" in context.bot.edit_message_text.call_args.kwargs["text"]
 
 
 @pytest.mark.anyio
