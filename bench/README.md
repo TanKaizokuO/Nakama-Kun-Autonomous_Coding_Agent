@@ -131,7 +131,7 @@ uv run python -m bench report --format markdown --live            # every run un
   the parent (`bench/live.py`), which adds the model id and pinned settings
   (`reasoning.effort`, `max_tokens` = min(16384, the app's own per-call cap where the revision has one),
   `usage.include`, no provider fallbacks) and is the only code that reaches the network, only `openrouter.ai`.
-  The production provider abstraction is unchanged; message conversion reuses the app's `to_openai_messages`.
+  The production provider abstraction is unchanged; message conversion follows the app's.
   Reasoning tokens count against `max_tokens`: at effort `max` a call can spend the app's whole 8192-token cap on
   reasoning and return no text (`finish_reason: length`), which the ledger records.
 - **Trailing assistant messages.** The app's coder node sends the earlier nodes' assistant messages last, and
