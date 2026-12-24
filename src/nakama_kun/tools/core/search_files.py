@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from nakama_kun.security.sensitive_paths import is_secret_path
 from nakama_kun.tools.interfaces import BaseTool, ToolResult
 from nakama_kun.tools.safety import assert_within_workspace, is_within_workspace
 
@@ -101,6 +102,9 @@ class SearchFilesTool(BaseTool):
                     part.startswith(".") or part in {"__pycache__", ".venv", "node_modules"}
                     for part in file_path.relative_to(root).parts
                 ):
+                    continue
+
+                if is_secret_path(file_path, root):
                     continue
 
                 try:

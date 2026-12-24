@@ -7,6 +7,7 @@ from loguru import logger
 from nakama_kun.agents.base import BaseAgent
 from nakama_kun.agents.models import TestExecutionReport, parse_test_report
 from nakama_kun.ai.models.message import Message
+from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools import ToolRegistry, ToolRouter
 
 
@@ -114,7 +115,7 @@ class TestAgent(BaseAgent):
                 new_messages.append(
                     Message(
                         role="tool",
-                        content=content,
+                        content=wrap_untrusted(content, f"tool:{name}"),
                         tool_call_id=tc.id,
                         name=name,
                     )

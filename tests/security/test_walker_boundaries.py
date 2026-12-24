@@ -7,9 +7,9 @@ retry fingerprints, the videos browser and the MCP filesystem server.
 Layout (all under ``tmp_path``, inert sentinel data only):
 
     ws/inside.py          real file
-    ws/link_file.py   ->  outside/secret.py   (symlinked file)
+    ws/link_file.py   ->  outside/foreign.py   (symlinked file)
     ws/link_dir       ->  outside             (symlinked directory)
-    outside/secret.py     SENTINEL
+    outside/foreign.py     SENTINEL
 """
 
 from __future__ import annotations
@@ -35,10 +35,10 @@ def layout(tmp_path: Path) -> dict[str, Path]:
     outside = tmp_path / "outside"
     ws.mkdir()
     outside.mkdir()
-    (outside / "secret.py").write_text(f"X = '{SENTINEL}'\n", encoding="utf-8")
-    (outside / "test_secret.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    (outside / "foreign.py").write_text(f"X = '{SENTINEL}'\n", encoding="utf-8")
+    (outside / "test_foreign.py").write_text("def test_x(): pass\n", encoding="utf-8")
     (ws / "inside.py").write_text("print('ok')\n", encoding="utf-8")
-    (ws / "link_file.py").symlink_to(outside / "secret.py")
+    (ws / "link_file.py").symlink_to(outside / "foreign.py")
     (ws / "link_dir").symlink_to(outside, target_is_directory=True)
     return {"ws": ws, "outside": outside}
 
@@ -62,7 +62,7 @@ class TestWebFiles:
         assert {e["path"] for e in entries} == {"inside.py"}
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("path", ["link_file.py", "link_dir/secret.py", "../outside/secret.py"])
+    @pytest.mark.parametrize("path", ["link_file.py", "link_dir/foreign.py", "../outside/foreign.py"])
     async def test_read_refuses_escape(self, path: str) -> None:
         from nakama_kun.web.app import get_file_content
 
@@ -91,7 +91,7 @@ def test_scanner_skips_links_out(layout: dict[str, Path]) -> None:
 
 
 class TestVerification:
-    @pytest.mark.parametrize("path", ["link_file.py", "link_dir/secret.py", "../outside/secret.py"])
+    @pytest.mark.parametrize("path", ["link_file.py", "link_dir/foreign.py", "../outside/foreign.py"])
     def test_read_file_artifact_refuses_escape(self, layout: dict[str, Path], path: str) -> None:
         artifact, _ = verification._read_file_artifact(path, str(layout["ws"]), set())
         assert artifact.exists is False
@@ -113,7 +113,7 @@ class TestVerification:
 class TestEvidenceAndRetry:
     def test_fingerprint_file_confined_to_root(self, layout: dict[str, Path]) -> None:
         root = layout["ws"]
-        for rel in ("link_file.py", "link_dir/secret.py", "../outside/secret.py"):
+        for rel in ("link_file.py", "link_dir/foreign.py", "../outside/foreign.py"):
             fp = evidence.fingerprint_file(root / rel, root=root)
             assert fp.sha256 is None
             assert fp.exists is False
@@ -122,21 +122,21 @@ class TestEvidenceAndRetry:
 
     def test_workspace_has_tests_ignores_links_out(self, layout: dict[str, Path]) -> None:
         root = layout["ws"]
-        (root / "test_link.py").symlink_to(layout["outside"] / "test_secret.py")
+        (root / "test_link.py").symlink_to(layout["outside"] / "test_foreign.py")
         assert evidence._workspace_has_tests(root) is False
 
     def test_fingerprint_inputs_does_not_hash_outside(self, layout: dict[str, Path]) -> None:
         root = layout["ws"].resolve()
         digests = retry_inputs.fingerprint_inputs(
-            ["link_file.py", "link_dir/secret.py", "../outside/secret.py"], root
+            ["link_file.py", "link_dir/foreign.py", "../outside/foreign.py"], root
         )
-        leaked = hashlib.sha256((layout["outside"] / "secret.py").read_bytes()).hexdigest()
+        leaked = hashlib.sha256((layout["outside"] / "foreign.py").read_bytes()).hexdigest()
         assert leaked not in digests.values()
 
     def test_relevant_paths_skip_links_out(self, layout: dict[str, Path]) -> None:
         root = layout["ws"].resolve()
         (root / "pkg").mkdir()
-        (root / "pkg" / "evil.py").symlink_to(layout["outside"] / "secret.py")
+        (root / "pkg" / "evil.py").symlink_to(layout["outside"] / "foreign.py")
         (root / "pkg" / "good.py").write_text("x = 1\n", encoding="utf-8")
         paths = retry_inputs.infer_relevant_paths({"cmd": "python pkg"}, "", root)
         assert "pkg/good.py" in paths
@@ -177,7 +177,7 @@ class TestMcpFilesystem:
         monkeypatch.delenv("WORKSPACE_ROOT", raising=False)
         monkeypatch.chdir(layout["ws"])
 
-    @pytest.mark.parametrize("rel", ["link_file.py", "link_dir/secret.py", "../outside/secret.py"])
+    @pytest.mark.parametrize("rel", ["link_file.py", "link_dir/foreign.py", "../outside/foreign.py"])
     def test_read_refused(self, layout: dict[str, Path], rel: str) -> None:
         from nakama_kun.mcp.servers.filesystem import read_file
 
@@ -188,7 +188,7 @@ class TestMcpFilesystem:
     def test_read_absolute_outside_refused(self, layout: dict[str, Path]) -> None:
         from nakama_kun.mcp.servers.filesystem import read_file
 
-        out = read_file(str(layout["outside"] / "secret.py"))
+        out = read_file(str(layout["outside"] / "foreign.py"))
         assert SENTINEL not in out
         assert out.startswith("ERROR")
 
@@ -229,7 +229,7 @@ class TestMcpFilesystem:
         out = write_file(str(layout["ws"] / rel), "pwned")
         assert out.startswith("ERROR")
         assert not (layout["outside"] / "new.py").exists()
-        assert "pwned" not in (layout["outside"] / "secret.py").read_text(encoding="utf-8")
+        assert "pwned" not in (layout["outside"] / "foreign.py").read_text(encoding="utf-8")
 
     def test_write_inside_ok(self, layout: dict[str, Path]) -> None:
         from nakama_kun.mcp.servers.filesystem import write_file
@@ -243,4 +243,4 @@ class TestMcpFilesystem:
         monkeypatch.setenv(
             "NAKAMA_FS_ALLOWED_ROOTS", os.pathsep.join([str(layout["ws"]), str(layout["outside"])])
         )
-        assert SENTINEL in read_file(str(layout["outside"] / "secret.py"))
+        assert SENTINEL in read_file(str(layout["outside"] / "foreign.py"))

@@ -33,8 +33,8 @@ def layout(tmp_path: Path) -> dict[str, Path]:
     evil = tmp_path / "ws-evil"
     for d in (ws, outside, evil):
         d.mkdir()
-    (outside / "secret.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
-    (evil / "secret.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
+    (outside / "foreign.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
+    (evil / "foreign.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
     (ws / "inside.txt").write_text(f"{SENTINEL} inside-ok\n", encoding="utf-8")
     return {"ws": ws, "outside": outside, "evil": evil}
 
@@ -71,7 +71,7 @@ class TestSearchBoundaries:
 
     @pytest.mark.anyio
     async def test_symlinked_file_not_read(self, layout: dict[str, Path]) -> None:
-        (layout["ws"] / "link.txt").symlink_to(layout["outside"] / "secret.txt")
+        (layout["ws"] / "link.txt").symlink_to(layout["outside"] / "foreign.txt")
         tool = SearchFilesTool(str(layout["ws"]))
         result = await tool.execute(query=SENTINEL)
         assert result.success
@@ -96,7 +96,7 @@ class TestSearchBoundaries:
 
     @pytest.mark.anyio
     async def test_prefix_sibling_symlink_not_read(self, layout: dict[str, Path]) -> None:
-        (layout["ws"] / "evil.txt").symlink_to(layout["evil"] / "secret.txt")
+        (layout["ws"] / "evil.txt").symlink_to(layout["evil"] / "foreign.txt")
         (layout["ws"] / "evildir").symlink_to(layout["evil"], target_is_directory=True)
         tool = SearchFilesTool(str(layout["ws"]))
         result = await tool.execute(query=SENTINEL)
@@ -107,7 +107,7 @@ class TestSearchBoundaries:
     async def test_nested_symlink_inside_subdir_not_read(self, layout: dict[str, Path]) -> None:
         sub = layout["ws"] / "pkg"
         sub.mkdir()
-        (sub / "deep.txt").symlink_to(layout["outside"] / "secret.txt")
+        (sub / "deep.txt").symlink_to(layout["outside"] / "foreign.txt")
         tool = SearchFilesTool(str(layout["ws"]))
         result = await tool.execute(query=SENTINEL, path="pkg")
         assert result.success
@@ -122,7 +122,7 @@ class TestSearchBoundaries:
 class TestListBoundaries:
     @pytest.mark.anyio
     async def test_escaping_links_not_listed(self, layout: dict[str, Path]) -> None:
-        (layout["ws"] / "link.txt").symlink_to(layout["outside"] / "secret.txt")
+        (layout["ws"] / "link.txt").symlink_to(layout["outside"] / "foreign.txt")
         (layout["ws"] / "linkdir").symlink_to(layout["outside"], target_is_directory=True)
         tool = ListFilesTool(str(layout["ws"]))
         result = await tool.execute(path=".")
@@ -138,7 +138,7 @@ class TestListBoundaries:
         tool = ListFilesTool(str(layout["ws"]))
         result = await tool.execute(path=path)
         assert not result.success
-        assert "secret.txt" not in (result.output or "")
+        assert "foreign.txt" not in (result.output or "")
 
 
 # ---------------------------------------------------------------------------
@@ -198,17 +198,17 @@ class TestWriteFailsClosed:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        "target", ["../outside/secret.txt", "../ws-evil/secret.txt", "link.txt", "linkdir/x.txt"]
+        "target", ["../outside/foreign.txt", "../ws-evil/foreign.txt", "link.txt", "linkdir/x.txt"]
     )
     async def test_approved_write_cannot_escape(self, layout: dict[str, Path], target: str) -> None:
         ws = layout["ws"]
-        (ws / "link.txt").symlink_to(layout["outside"] / "secret.txt")
+        (ws / "link.txt").symlink_to(layout["outside"] / "foreign.txt")
         (ws / "linkdir").symlink_to(layout["outside"], target_is_directory=True)
         tool = WriteFileTool(
             str(ws), safety_manager=SafetyManager(ws), approval_provider=AutoApprovalProvider(True)
         )
         result = await tool.execute(path=target, content="PWNED")
         assert not result.success
-        assert (layout["outside"] / "secret.txt").read_text() == f"{SENTINEL}\n"
-        assert (layout["evil"] / "secret.txt").read_text() == f"{SENTINEL}\n"
+        assert (layout["outside"] / "foreign.txt").read_text() == f"{SENTINEL}\n"
+        assert (layout["evil"] / "foreign.txt").read_text() == f"{SENTINEL}\n"
         assert not (layout["outside"] / "x.txt").exists()

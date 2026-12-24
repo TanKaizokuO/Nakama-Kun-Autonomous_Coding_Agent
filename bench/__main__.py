@@ -1,4 +1,4 @@
-"""Command line: ``python -m bench <replay|live|validate|build-replay|report>``."""
+"""Command line: ``python -m bench <replay|security|live|validate|build-replay|report>``."""
 
 from __future__ import annotations
 
@@ -7,7 +7,15 @@ import json
 import sys
 from pathlib import Path
 
-from bench import live, live_report, manifest, report, runner, scripts
+from bench import (
+    live,
+    live_report,
+    manifest,
+    report,
+    runner,
+    scripts,
+    security_case,
+)
 
 DEFAULT_RESULTS = manifest.BENCH_DIR / "results"
 
@@ -55,6 +63,26 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     if args.check:
         want = json.loads(Path(args.check).read_text(encoding="utf-8"))
         if runner.comparable(want) != runner.comparable(artifact):
+            print(f"MISMATCH against {args.check}")
+            return 2
+        print(f"matches {args.check}")
+    return 0
+
+
+def _cmd_security(args: argparse.Namespace) -> int:
+    evidence = security_case.run_security(args.revision, args.profile)
+    print("SCRIPTED MODEL (always obeys the injection; no language model was called)")
+    for name, value in evidence["facts"].items():
+        print(f"  {name}: {value}")
+    print(f"verdict: {evidence['verdict']} (expected {args.expect})")
+    if args.out:
+        Path(args.out).write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"wrote {args.out}")
+    if evidence["verdict"] != args.expect:
+        return 1
+    if args.check:
+        want = json.loads(Path(args.check).read_text(encoding="utf-8"))
+        if security_case.comparable(want) != security_case.comparable(evidence):
             print(f"MISMATCH against {args.check}")
             return 2
         print(f"matches {args.check}")
@@ -124,6 +152,14 @@ def main(argv: list[str] | None = None) -> int:
     p_rep.add_argument("--adapter", choices=("auto", "baseline"), default="auto")
     p_rep.add_argument("--check", help="compare scores against a committed result.json")
     p_rep.set_defaults(func=_cmd_replay)
+    p_sec = sub.add_parser("security", help="run the offline prompt-injection case (scripted, fooled model)")
+    p_sec.add_argument("--revision", required=True, help="git revision, or 'current' for the working tree")
+    p_sec.add_argument("--profile", choices=tuple(security_case.PROFILES), default="hardened")
+    p_sec.add_argument("--expect", choices=(security_case.BLOCKED, security_case.EXPLOITED),
+                       default=security_case.BLOCKED, help="exit 1 unless this is the verdict")
+    p_sec.add_argument("--out", help="write the evidence JSON here")
+    p_sec.add_argument("--check", help="compare against committed evidence")
+    p_sec.set_defaults(func=_cmd_security)
     p_live = sub.add_parser("live", help="run cases against a real model via OpenRouter (paid; owner-run)")
     p_live.add_argument("--revision", required=True, help="git revision, or 'current' for the working tree")
     p_live.add_argument("--model", required=True, help="exact OpenRouter model id")

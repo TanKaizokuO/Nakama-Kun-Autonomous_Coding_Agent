@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from nakama_kun.security.sensitive_paths import is_secret_path
+
 
 class Verdict(enum.StrEnum):
     ALLOW = "allow"
@@ -51,6 +53,22 @@ class PolicyDecision:
     verdict: Verdict
     reason: str
     argv: tuple[str, ...] | None = None
+
+
+class CommandProfile(enum.StrEnum):
+    """How far the workspace's own content is trusted."""
+
+    TRUSTED = "trusted"
+    UNTRUSTED = "untrusted"
+
+
+REPO_TRUST_VAR = "NAKAMA_REPO_TRUST"
+
+
+def profile_from_env() -> CommandProfile:
+    """Profile named by ``NAKAMA_REPO_TRUST``: unset means trusted, a typo means untrusted."""
+    raw = os.environ.get(REPO_TRUST_VAR, "").strip().lower()
+    return CommandProfile.TRUSTED if raw in {"", "trusted"} else CommandProfile.UNTRUSTED
 
 
 class CommandApprover(Protocol):
@@ -803,8 +821,54 @@ def _classify_runner(
     return verdict, f"{name} run: {reason}", cwd
 
 
-def classify_command(cmd: str, workspace_root: str | os.PathLike[str]) -> PolicyDecision:
-    """Classify *cmd* for execution inside *workspace_root* without running it."""
+# The only programs the untrusted profile runs without approval. None of them loads code, plugins or
+# config from the workspace, and none walks a directory tree reading file contents.
+_UNTRUSTED_ALLOW = frozenset(
+    {"ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "echo", "printf", "pwd", "true",
+     "false", "test", "[", "which", "stat", "du", "df", "sort", "uniq", "cut", "tr", "cmp", "nl",
+     "basename", "dirname", "realpath", "readlink", "date", "sleep", "seq", "uname", "cd"}
+)
+
+
+def _untrusted_reason(seg: _Segment, cwd: Path, root: Path) -> str:
+    """Why an otherwise allowed command needs approval in an untrusted repo; empty when it does not."""
+    argv = _unwrap(list(seg.argv))
+    name = os.path.basename(argv[0]).lower() if argv else ""
+    args = argv[1:]
+    if name not in _UNTRUSTED_ALLOW:
+        return f"untrusted repo: {name} may run or change repository code"
+    if any(t != "/dev/null" for t in seg.write_targets):
+        return "untrusted repo: shell redirection writes a file"
+    if name in {"grep", "egrep", "fgrep"} and (
+        _short_flag(args, "rRdf", "eABCm") or any(a.startswith("--") and a != "--" for a in args)
+    ):
+        return "untrusted repo: grep option can read files that are not named"
+    for a in [*args, *seg.read_targets]:
+        if set(a) & set("*?[]{}~") and a not in {"[", "]"}:
+            return f"untrusted repo: pattern could match a credential file: {a}"
+        if a.startswith("-") and (a.startswith("--files0") or set(a) & set("./=")):
+            return f"untrusted repo: option may name a file: {a}"
+        try:
+            target = _resolve(a, cwd)
+        except (OSError, RuntimeError, ValueError):
+            return f"untrusted repo: path cannot be checked: {a}"
+        if a != "/dev/null" and _outside(a, cwd, root):
+            return f"untrusted repo: reads outside the workspace: {a}"
+        if is_secret_path(cwd / a, root) or is_secret_path(target, root):
+            return f"reads a credential path: {a}"
+    return ""
+
+
+def classify_command(
+    cmd: str,
+    workspace_root: str | os.PathLike[str],
+    profile: CommandProfile = CommandProfile.TRUSTED,
+) -> PolicyDecision:
+    """Classify *cmd* for execution inside *workspace_root* without running it.
+
+    The untrusted profile only ever tightens: a verdict of ALLOW can become
+    APPROVAL_REQUIRED, and nothing is relaxed.
+    """
     if not cmd or not cmd.strip():
         return PolicyDecision(Verdict.DENY, "empty command")
     if "\x00" in cmd:
@@ -831,7 +895,12 @@ def classify_command(cmd: str, workspace_root: str | os.PathLike[str]) -> Policy
     verdict, reason = Verdict.ALLOW, "allowed"
     reasons: list[str] = []
     for seg in segments:
+        before = cwd
         v, r, cwd = _classify_segment(seg, cwd, root)
+        if v is Verdict.ALLOW and profile is CommandProfile.UNTRUSTED:
+            tightened = _untrusted_reason(seg, before, root)
+            if tightened:
+                v, r = Verdict.APPROVAL_REQUIRED, tightened
         reasons.append(r)
         if _SEVERITY[v] > _SEVERITY[verdict]:
             verdict, reason = v, r

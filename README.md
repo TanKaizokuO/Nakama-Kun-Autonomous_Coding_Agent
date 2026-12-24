@@ -451,6 +451,9 @@ A run ends with a distinct status:
 
 Either way the final report says the task is not complete and lists the usage. The wall-clock limit is not a security sandbox.
 
+### 6. Untrusted Repositories
+Set `NAKAMA_REPO_TRUST=untrusted` before working in a repository you did not write. Anything that could run its code (`pytest`, `make`, `python <file>`, `git`) then needs approval. In every mode, credential files such as `.env` cannot be read by the file tools, and tool output is labelled as untrusted data. See [prompt-injection controls and known gaps](docs/SECURITY.md#indirect-prompt-injection).
+
 ---
 
 ## 🗺️ Roadmap

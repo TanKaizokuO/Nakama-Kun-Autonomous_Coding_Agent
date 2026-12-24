@@ -12,6 +12,8 @@ from typing import Any
 from loguru import logger
 
 from nakama_kun.rag.vector_store import ChromaVectorStore, DocumentChunk, VectorStore
+from nakama_kun.security.provenance import wrap_untrusted
+from nakama_kun.security.sensitive_paths import is_secret_path
 
 
 @dataclass
@@ -178,7 +180,7 @@ class ContextAssembler:
             for block in merged_for_file:
                 abs_path = self.workspace_root / block["path"]
                 reconstructed = False
-                if abs_path.exists() and abs_path.is_file():
+                if abs_path.is_file() and not is_secret_path(abs_path, self.workspace_root):
                     try:
                         lines = abs_path.read_text(encoding="utf-8").splitlines()
                         start_idx = max(0, block["line_start"] - 1)
@@ -665,12 +667,14 @@ class Retriever:
         results = self.retrieve(query, limit=limit)
         workspace = str(self.vector_store.db_path).split("/.rag")[0]
         assembler = ContextAssembler(workspace_root=workspace)
-        return assembler.assemble(results)
+        text = assembler.assemble(results)
+        return wrap_untrusted(text, "rag") if text else text
 
     def retrieve_planner_context(self, query: str, limit: int = 5) -> str:
         """Retrieve context and format it as Planner Knowledge Context."""
         results = self.retrieve(query, limit=limit)
-        return format_planner_knowledge_context(results)
+        text = format_planner_knowledge_context(results)
+        return wrap_untrusted(text, "rag") if text else text
 
     def _record_analytics(
         self,

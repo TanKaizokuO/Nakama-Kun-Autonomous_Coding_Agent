@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import dataclasses
 import json
 import os
 import re
@@ -12,6 +13,8 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+
+from nakama_kun.security.redaction import redact_text, redact_value
 
 if TYPE_CHECKING:
     from loguru import Record
@@ -278,6 +281,11 @@ class TelemetryCollector:
 
     def emit(self, event: Any) -> None:
         """Central Telemetry Event Bus emitter."""
+        # Every sink below (console, web bus, JSONL) gets the redacted copy.
+        if dataclasses.is_dataclass(event) and not isinstance(event, type):
+            event = dataclasses.replace(
+                event, **{f.name: redact_value(getattr(event, f.name)) for f in dataclasses.fields(event)}
+            )
         event_name = event.__class__.__name__
         timestamp = time.time()
         req_id = request_id_ctx.get() or self.thread_id or "N/A"
@@ -359,7 +367,6 @@ class TelemetryCollector:
             self.mcp_reconnect_count += 1
 
     def _log_human_readable(self, event: Any) -> None:
-        import dataclasses
 
         from nakama_kun.telemetry.event_bus import telemetry_bus
         from nakama_kun.telemetry.events import TelemetryEvent
@@ -868,6 +875,8 @@ class TelemetryCollector:
         error: str | None = None
     ) -> None:
         """Record details of a tool execution for aggregation and filesystem context monitoring."""
+        args = redact_value(args)
+        error = redact_text(error) if error else error
         is_fs = self._is_fs_tool(name)
         event = {
             "timestamp": time.time(),
