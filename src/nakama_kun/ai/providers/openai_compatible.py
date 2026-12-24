@@ -2,20 +2,23 @@
 
 import contextlib
 import json
+import re
 import time
-from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 import openai
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from openai.types import CompletionUsage
 
+from nakama_kun.ai.capabilities import require_tool_support
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.exceptions import (
     AIError,
     APIKeyNotFoundError,
-    ConfigurationError,
     InvalidModelError,
     NetworkError,
     RateLimitError,
@@ -23,66 +26,8 @@ from nakama_kun.ai.exceptions import (
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
-
-
-@dataclass(frozen=True)
-class ProviderPreset:
-    """What differs between two OpenAI-compatible providers."""
-
-    base_url: str | None
-    requires_key: bool
-    default_model: str | None = None
-    # Header carrying the gateway credential; only gateways set it.
-    credential_header: str | None = None
-    output_cap_param: str = "max_tokens"
-
-
-OPENROUTER = "openrouter"
-OPENAI = "openai"
-DEFAULT_PROVIDER = OPENROUTER
-
-PRESETS: dict[str, ProviderPreset] = {
-    OPENROUTER: ProviderPreset(
-        "https://openrouter.ai/api/v1", requires_key=True, default_model="openai/gpt-5"
-    ),
-    # OpenAI's reasoning models reject the older ``max_tokens``.
-    OPENAI: ProviderPreset(
-        "https://api.openai.com/v1",
-        requires_key=True,
-        output_cap_param="max_completion_tokens",
-    ),
-    "ollama": ProviderPreset("http://localhost:11434/v1", requires_key=False),
-    "vllm": ProviderPreset("http://localhost:8000/v1", requires_key=False),
-    "lmstudio": ProviderPreset("http://localhost:1234/v1", requires_key=False),
-    "agentledger": ProviderPreset(
-        None, requires_key=False, credential_header="x-agentledger-credential"
-    ),
-}
-
-
-def get_preset(provider: str) -> ProviderPreset:
-    """Preset for *provider*; raises ConfigurationError for an unknown name."""
-    preset = PRESETS.get(provider)
-    if preset is None:
-        raise ConfigurationError(
-            f"Unknown LLM provider '{provider}'. "
-            f"Set LLM_PROVIDER to one of: {', '.join(PRESETS)}."
-        )
-    return preset
-
-
-def gateway_headers(settings: AISettings) -> dict[str, str]:
-    """Credential header for a gateway provider; empty for every other provider."""
-    header = get_preset(settings.llm_provider).credential_header
-    if header is None:
-        return {}
-    credential = settings.agentledger_credential
-    if not credential or not credential.get_secret_value():
-        raise ConfigurationError(
-            f"Provider '{settings.llm_provider}' needs a gateway credential. "
-            "Set AGENTLEDGER_CREDENTIAL."
-        )
-    return {header: credential.get_secret_value()}
+from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta, ToolCallDelta
+from nakama_kun.ai.providers.presets import gateway_headers, get_preset
 
 
 def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
@@ -121,6 +66,61 @@ def _output_cap() -> int | None:
     from nakama_kun.orchestration.budget import current_output_cap
 
     return current_output_cap()
+
+
+def _token_usage(usage: CompletionUsage | None) -> TokenUsage:
+    if usage is None:
+        return TokenUsage()
+    return TokenUsage(
+        prompt_tokens=usage.prompt_tokens,
+        completion_tokens=usage.completion_tokens,
+        total_tokens=usage.total_tokens,
+    )
+
+
+def _tool_call(call_id: str, name: str, arguments: str) -> ToolCall:
+    """Build a ToolCall; arguments that are not valid JSON stay a string."""
+    parsed: Any = arguments
+    with contextlib.suppress(Exception):
+        parsed = json.loads(arguments)
+    return ToolCall(id=call_id, function={"name": name, "arguments": parsed})
+
+
+@dataclass
+class _StreamedCall:
+    """One tool call being assembled from stream fragments."""
+
+    id: str | None = None
+    name: str = ""
+    arguments: list[str] = field(default_factory=list)
+
+
+# The server's end-of-stream line.
+_DONE_LINE = re.compile(rb"[\r\n]data: ?\[DONE\]")
+_DONE_TAIL_BYTES = 64
+
+
+def _watch_for_done(response: httpx.Response) -> Callable[[], bool]:
+    """
+    Tell afterwards whether the body of *response* ended with ``[DONE]``.
+
+    The SDK stops iterating the same way for ``[DONE]`` and for a body that just
+    ends, so only the raw bytes tell them apart.
+    """
+    read = response.aiter_bytes
+    tail = b""
+
+    async def tee(chunk_size: int | None = None) -> AsyncIterator[bytes]:
+        nonlocal tail
+        async for block in read(chunk_size):
+            if len(block) < _DONE_TAIL_BYTES:
+                tail = (tail + block)[-_DONE_TAIL_BYTES:]
+            else:
+                tail = block[-_DONE_TAIL_BYTES:]
+            yield block
+
+    response.aiter_bytes = tee  # type: ignore[method-assign]
+    return lambda: _DONE_LINE.search(tail) is not None
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -180,7 +180,8 @@ class OpenAICompatibleProvider(LLMProvider):
             raise RateLimitError(
                 f"Rate limit exceeded on provider '{provider}'. Try again later."
             ) from e
-        except openai.APIConnectionError as e:
+        # The SDK does not wrap a connection that drops while a stream is read.
+        except (openai.APIConnectionError, httpx.TransportError) as e:
             raise NetworkError(f"Unable to reach provider '{provider}'.") from e
         except openai.NotFoundError as e:
             raise InvalidModelError(
@@ -197,6 +198,7 @@ class OpenAICompatibleProvider(LLMProvider):
         tools: list[dict[str, Any]] | None,
         tool_choice: Any | None,
     ) -> dict[str, Any]:
+        require_tool_support(self.settings, tools)
         kwargs: dict[str, Any] = {
             "model": self.settings.model,
             "messages": to_openai_messages(messages),
@@ -249,34 +251,19 @@ class OpenAICompatibleProvider(LLMProvider):
             response = await self.client.chat.completions.create(**kwargs)
             latency = time.perf_counter() - start_time
 
-            prompt_tokens = response.usage.prompt_tokens if response.usage else 0
-            completion_tokens = (
-                response.usage.completion_tokens if response.usage else 0
-            )
-            total_tokens = response.usage.total_tokens if response.usage else 0
+            usage = _token_usage(response.usage)
 
             # Parse tool calls if present
-            internal_tool_calls = None
             choice_msg = response.choices[0].message
-            if choice_msg.tool_calls:
-                internal_tool_calls = []
-                for tc in choice_msg.tool_calls:
-                    args = tc.function.arguments
-                    if isinstance(args, str):
-                        with contextlib.suppress(Exception):
-                            args = json.loads(args)
-                    internal_tool_calls.append(
-                        ToolCall(
-                            id=tc.id,
-                            type=tc.type,
-                            function={"name": tc.function.name, "arguments": args},
-                        )
-                    )
+            internal_tool_calls = [
+                _tool_call(tc.id, tc.function.name, tc.function.arguments)
+                for tc in choice_msg.tool_calls or ()
+            ]
 
             self._emit_completed(
                 model=response.model or self.settings.model,
-                input_tokens=prompt_tokens,
-                output_tokens=completion_tokens,
+                input_tokens=usage.prompt_tokens,
+                output_tokens=usage.completion_tokens,
                 first_token_latency=None,
                 total_latency=latency,
             )
@@ -284,14 +271,11 @@ class OpenAICompatibleProvider(LLMProvider):
             return AIResponse(
                 content=choice_msg.content,
                 model=response.model,
-                usage=TokenUsage(
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=total_tokens,
-                ),
+                usage=usage,
+                usage_known=response.usage is not None,
                 finish_reason=response.choices[0].finish_reason,
                 latency=latency,
-                tool_calls=internal_tool_calls,
+                tool_calls=internal_tool_calls or None,
             )
 
     async def generate_stream(
@@ -299,37 +283,89 @@ class OpenAICompatibleProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         stream_start = time.perf_counter()
         first_token_latency: float | None = None
-        chunk_count = 0
         usage: CompletionUsage | None = None
+        finish_reason: str | None = None
+        text: list[str] = []
+        calls: dict[int, _StreamedCall] = {}
         with self._mapped_errors():
             kwargs = self._request_kwargs(messages, tools, tool_choice)
             kwargs["stream"] = True
             kwargs["stream_options"] = {"include_usage": True}
 
             stream = await self.client.chat.completions.create(**kwargs)
+            saw_done = _watch_for_done(stream.response)
             model_name = self.settings.model
             async for chunk in stream:
+                if chunk.model:
+                    model_name = chunk.model
                 # The usage chunk arrives last, with no choices.
                 if chunk.usage:
                     usage = chunk.usage
-                if chunk.choices and chunk.choices[0].delta.content:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                finish_reason = choice.finish_reason or finish_reason
+                if content := choice.delta.content:
                     if first_token_latency is None:
                         first_token_latency = time.perf_counter() - stream_start
-                    if chunk.model:
-                        model_name = chunk.model
-                    chunk_count += 1
-                    yield chunk.choices[0].delta.content
+                    text.append(content)
+                    yield TextDelta(text=content)
+                for fragment in choice.delta.tool_calls or ():
+                    call = calls.get(fragment.index)
+                    if call is None:
+                        call = calls[fragment.index] = _StreamedCall()
+                    name = fragment.function.name if fragment.function else None
+                    arguments = (fragment.function.arguments if fragment.function else None) or ""
+                    # Id and name may come only once, so keep what is already there.
+                    call.id = fragment.id or call.id
+                    call.name = name or call.name
+                    call.arguments.append(arguments)
+                    yield ToolCallDelta(
+                        index=fragment.index,
+                        id=fragment.id,
+                        name=name,
+                        arguments=arguments,
+                    )
 
+            # Some servers never send a finish reason; [DONE] then marks the end.
+            if finish_reason is None and not saw_done():
+                raise NetworkError(
+                    f"Stream from provider '{self.settings.llm_provider}' ended "
+                    "before the reply was complete."
+                )
+
+            latency = time.perf_counter() - stream_start
             # A server that ignores stream_options leaves only the chunk count.
             self._emit_completed(
                 model=model_name,
                 input_tokens=usage.prompt_tokens if usage else 0,
-                output_tokens=usage.completion_tokens if usage else chunk_count,
+                output_tokens=usage.completion_tokens if usage else len(text),
                 first_token_latency=first_token_latency,
-                total_latency=time.perf_counter() - stream_start,
+                total_latency=latency,
+            )
+
+            tool_calls = [
+                _tool_call(
+                    # Ids must not repeat across turns of one conversation.
+                    call.id or f"call_{uuid.uuid4().hex}",
+                    call.name,
+                    "".join(call.arguments),
+                )
+                for _, call in sorted(calls.items())
+            ]
+            yield StreamEnd(
+                response=AIResponse(
+                    content="".join(text) if text else None,
+                    model=model_name,
+                    usage=_token_usage(usage),
+                    usage_known=usage is not None,
+                    finish_reason=finish_reason,
+                    latency=latency,
+                    tool_calls=tool_calls or None,
+                )
             )
 
     async def verify_connectivity(self) -> bool:

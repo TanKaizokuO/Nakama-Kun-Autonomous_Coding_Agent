@@ -2,10 +2,9 @@
 
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.interfaces import LLMProvider
-from nakama_kun.ai.providers.openai_compatible import (
-    OpenAICompatibleProvider,
-    gateway_headers,
-)
+from nakama_kun.ai.providers.anthropic import AnthropicProvider
+from nakama_kun.ai.providers.openai_compatible import OpenAICompatibleProvider
+from nakama_kun.ai.providers.presets import gateway_headers, get_preset
 
 
 def create_provider(settings: AISettings) -> LLMProvider:
@@ -19,4 +18,6 @@ def create_provider(settings: AISettings) -> LLMProvider:
     """
     # Resolve everything that can be misconfigured now, so it fails at startup.
     _ = (gateway_headers(settings), settings.model, settings.base_url)
+    if get_preset(settings.llm_provider).wire == "anthropic":
+        return AnthropicProvider(settings)
     return OpenAICompatibleProvider(settings)

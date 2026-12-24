@@ -41,7 +41,7 @@ graph TD
     subgraph AI_Layer [AI Service Layer]
         ChatSvc[ai/services/chat_service.py - ChatService]
         PlanSvc[ai/services/planner_service.py - PlannerService]
-        Provider[ai/providers/openai_compatible.py - OpenAICompatibleProvider]
+        Provider[ai/providers - OpenAICompatibleProvider / AnthropicProvider]
     end
 
     subgraph Infrastructure [Systems & Abstractions]
@@ -97,7 +97,7 @@ Nakama-kun follows a strict layered architecture to prevent circular dependencie
 2. **Core/Navigation Layer (`core/`)**: Connects presentation entrypoints to leaf states via the navigation [Router](../src/nakama_kun/core/router.py).
 3. **Orchestration Layer (`orchestration/`)**: Compiles the [StateGraph](../src/nakama_kun/orchestration/workflow.py) defining nodes, control transitions, and coordinates task execution.
 4. **Agent Layer (`agents/`)**: Specialized sub-agents implementing domain logic (coding, safety audits, plan refinements, validation checks).
-5. **AI Integration Layer (`ai/`)**: Declares standard provider contracts (`interfaces.py`), implements target endpoints (`OpenAICompatibleProvider`, chosen by `factory.py`), and encapsulates chat message compilation.
+5. **AI Integration Layer (`ai/`)**: Declares standard provider contracts (`interfaces.py`), implements target endpoints (`OpenAICompatibleProvider` and `AnthropicProvider`, chosen by `factory.py`), and encapsulates chat message compilation.
 6. **Infrastructure Layer (`rag/`, `memory/`, `safety/`, `tools/`)**: Lower-level primitives supplying filesystem access, vector storage, human-in-the-loop validation, and SQL database read/write.
 
 ---
@@ -150,10 +150,11 @@ The central repository of data propagated across nodes is defined by `AgentState
 
 ## 4. Service Layer and Provider Abstraction
 
-Loose coupling between LLM APIs and Nakama-kun is maintained via `BaseProvider` in [base_provider.py](../src/nakama_kun/ai/providers/base_provider.py):
+Loose coupling between LLM APIs and Nakama-kun is maintained via `LLMProvider` in [interfaces.py](../src/nakama_kun/ai/interfaces.py):
 
-- **Abstractions**: All agents consume `ChatService` which invokes `BaseProvider.generate()` or `BaseProvider.generate_stream()`.
-- **Implementation**: `OpenAICompatibleProvider` talks to every OpenAI-compatible endpoint, chosen with `LLM_PROVIDER` (refer to [openai_compatible.py](../src/nakama_kun/ai/providers/openai_compatible.py)). It maps friendly configuration keys (e.g. `gpt5`, `claude`, `r1`) to active endpoint URLs.
+- **Abstractions**: All agents consume `ChatService` which invokes `LLMProvider.generate()` or `LLMProvider.generate_stream()`.
+- **Implementation**: `LLM_PROVIDER` picks a preset from [presets.py](../src/nakama_kun/ai/providers/presets.py), and its wire format picks the backend: [openai_compatible.py](../src/nakama_kun/ai/providers/openai_compatible.py) or [anthropic.py](../src/nakama_kun/ai/providers/anthropic.py). Gemini is reached through Google's OpenAI-compatible endpoint, not a native backend, which would bypass the AgentLedger gateway. Friendly model names (e.g. `gpt5`, `claude`, `r1`) are resolved per provider by the [model registry](../src/nakama_kun/ai/registry/models.py).
+- **Capabilities**: [capabilities.py](../src/nakama_kun/ai/capabilities.py) refuses a tool request, before it is sent, for a model known to have no tool calling; `LLM_SUPPORTS_TOOLS` overrides the table.
 - **Telemetry Hooking**: `ChatService` wraps calls with Loguru logging, capturing request latencies, total tokens used, input roles, and raw response strings for central audits.
 
 ---

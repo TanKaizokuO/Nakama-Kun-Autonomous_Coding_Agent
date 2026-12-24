@@ -17,6 +17,8 @@ class AIResponse(BaseModel):
     content: str | None = None
     model: str
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    # False when the provider reported no usage, so the zeros are not a count.
+    usage_known: bool = True
     finish_reason: str | None = None
     latency: float = 0.0
     tool_calls: list[ToolCall] | None = None

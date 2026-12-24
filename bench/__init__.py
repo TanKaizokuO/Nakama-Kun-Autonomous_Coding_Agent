@@ -12,6 +12,6 @@ REPLAY_LABEL = (
 )
 MODE_LIVE = "live"
 LIVE_LABEL = (
-    "LIVE: model responses come from a real model via OpenRouter. Costs are estimates "
+    "LIVE: model responses come from a real model via {provider}. Costs are estimates "
     "from reported usage or pinned pricing, never bills."
 )

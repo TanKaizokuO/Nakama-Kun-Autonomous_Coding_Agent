@@ -3,9 +3,13 @@
 Runs inside the sandboxed worker, which has no network and no API key. Each
 ``generate`` sends the converted messages and tools over the relay's Unix
 socket; the relay adds the model id and pinned settings, enforces the spend
-cap and calls OpenRouter. Message conversion and response parsing follow the
-app's own OpenAI-compatible provider, and errors map to the app's provider exceptions so the app handles them as it
-would in production. The production provider abstraction is not modified.
+cap and calls the configured provider. Message conversion and response parsing
+follow the app's own ``OpenAICompatibleProvider``, and errors map to the app's
+provider exceptions so the app handles them as it would in production. The
+production provider abstraction is not modified.
+
+This module is also imported when an older app revision is replayed, so it may
+only import app modules that the pinned baseline already has.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bench import canon
 from bench.ledger import Ledger, cost_record, response_usage, unknown_usage
@@ -32,14 +36,40 @@ from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message, ToolCall
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
 
+if TYPE_CHECKING:
+    from nakama_kun.ai.models.stream import StreamEvent
+
 RELAY_TIMEOUT_S = 240.0
 
 
-def _to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    """Convert messages to the OpenAI format.
+class SpendCapReached(BaseException):  # noqa: N818 - control flow, like the app's BudgetStop
+    """The relay refused a call because it could pass the spend cap.
 
-    Kept here, not imported from the app: the bench also runs older app revisions,
-    which do not have the converter under its present name.
+    A ``BaseException`` so the app's broad ``except Exception`` handlers cannot
+    swallow it and keep asking for more calls.
+    """
+
+
+def relay_roundtrip(socket_path: str, request: dict[str, Any], timeout: float = RELAY_TIMEOUT_S) -> dict[str, Any]:
+    """One JSON line to the relay, one JSON line back."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(socket_path)
+        s.sendall((json.dumps(request) + "\n").encode("utf-8"))
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    reply: dict[str, Any] = json.loads(buf or b"{}")
+    return reply
+
+
+def _to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
+    """The app's ``to_openai_messages``, kept here on purpose.
+
+    The bench runs against older revisions of the app, which have no such module.
     """
     payload = []
     for msg in messages:
@@ -70,30 +100,6 @@ def _to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
     return payload
 
 
-class SpendCapReached(BaseException):  # noqa: N818 - control flow, like the app's BudgetStop
-    """The relay refused a call because it could pass the spend cap.
-
-    A ``BaseException`` so the app's broad ``except Exception`` handlers cannot
-    swallow it and keep asking for more calls.
-    """
-
-
-def relay_roundtrip(socket_path: str, request: dict[str, Any], timeout: float = RELAY_TIMEOUT_S) -> dict[str, Any]:
-    """One JSON line to the relay, one JSON line back."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(timeout)
-        s.connect(socket_path)
-        s.sendall((json.dumps(request) + "\n").encode("utf-8"))
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-    reply: dict[str, Any] = json.loads(buf or b"{}")
-    return reply
-
-
 def _output_cap() -> int | None:
     """The app's per-call output cap from its task budget, where the revision has one."""
     try:
@@ -110,13 +116,15 @@ def _raise_for(reply: dict[str, Any]) -> None:
     if kind == "network":
         raise NetworkError("Unable to reach provider.")
     code = reply.get("status_code")
+    name = str(reply.get("provider_name") or "provider")
     if code == 401:
         raise APIKeyNotFoundError("OpenAI API key not found.")
     if code == 429:
         raise RateLimitError("Rate limit exceeded. Try again later.")
     if code == 404:
         raise InvalidModelError("Configured model unavailable.")
-    raise AIError(f"OpenRouter API status error: {code} {detail}".strip())
+    label = "OpenRouter" if name == "openrouter" else name
+    raise AIError(f"{label} API status error: {code} {detail}".strip())
 
 
 class LiveProvider(LLMProvider):
@@ -172,6 +180,7 @@ class LiveProvider(LLMProvider):
             )
             _raise_for(reply)
         data: dict[str, Any] = reply["body"]
+        source = str(reply.get("provider_name") or "provider")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
         prompt = int(usage.get("prompt_tokens") or 0) if usage else 0
         completion = int(usage.get("completion_tokens") or 0) if usage else 0
@@ -199,7 +208,7 @@ class LiveProvider(LLMProvider):
             finish_reason=choice.get("finish_reason"),
             tool_calls=[{"name": c.function["name"], "arguments": c.function["arguments"]} for c in calls],
             usage={
-                **(response_usage(prompt, completion, total, "openrouter") if usage else unknown_usage("openrouter")),
+                **(response_usage(prompt, completion, total, source) if usage else unknown_usage(source)),
                 "reasoning_tokens": details.get("reasoning_tokens") if usage else None,
                 "cached_tokens": prompt_details.get("cached_tokens") if usage else None,
             },
@@ -228,7 +237,7 @@ class LiveProvider(LLMProvider):
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[StreamEvent]:
         raise NotImplementedError("the live benchmark does not stream; chunks are never tokens")
 
     async def verify_connectivity(self) -> bool:

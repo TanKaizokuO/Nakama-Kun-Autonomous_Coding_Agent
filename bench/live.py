@@ -1,11 +1,12 @@
-"""Live mode, parent side: preflight, spend cap and the OpenRouter relay.
+"""Live mode, parent side: preflight, spend cap and the provider relay.
 
-The parent never imports the app. Each attempt still runs in ``bench.worker``
-inside the replay sandbox (scrubbed environment, socket guard, network
-namespace where available). The worker has no network and never sees the API
-key: its provider writes each request to a Unix socket served by
-:class:`Relay` in this process, which is the only code that talks to the
-network, and only to :data:`OPENROUTER_BASE_URL`.
+The parent imports only the app's LLM settings and provider presets, never the
+agent. Each attempt still runs in ``bench.worker`` inside the replay sandbox
+(scrubbed environment, socket guard, network namespace where available). The
+worker has no network and never sees the API key: its provider writes each
+request to a Unix socket served by :class:`Relay` in this process, which is the
+only code that talks to the network, and only to the configured provider's base
+URL. The relay speaks the OpenAI chat completions format.
 
 Spend is controlled here, across all attempts: before a call is sent the relay
 reserves its worst-case cost (an upper bound on input tokens plus the pinned
@@ -23,6 +24,7 @@ import contextlib
 import datetime
 import difflib
 import json
+import math
 import os
 import socketserver
 import subprocess
@@ -33,13 +35,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from bench import HARNESS_VERSION, LIVE_LABEL, MODE_LIVE, manifest, runner, scoring
 
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-KEY_ENV = "OPENROUTER_API_KEY"
+OPENROUTER = "openrouter"
+KEY_ENV = "LLM_API_KEY"
+# Providers served from the user's own machine: free unless prices are given.
+LOCAL_PROVIDERS = frozenset({"ollama", "vllm", "lmstudio"})
+# Shorter values are placeholders such as "ollama" or "EMPTY", not secrets.
+MIN_SECRET_CHARS = 8
 DEFAULT_EFFORT = "max"
 DEFAULT_MAX_OUTPUT_TOKENS = 16384
 ABLATIONS = ("none", "early-stop-off", "verify-off")
@@ -65,7 +72,7 @@ class PreflightError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Credentials (read in this process only, never printed or written)
+# Provider and credentials (read in this process only, never printed or written)
 # ---------------------------------------------------------------------------
 
 
@@ -81,22 +88,100 @@ def _main_checkout_env() -> Path | None:
     return Path(common).parent / ".env"
 
 
-def load_api_key(env_file: Path | None = None) -> tuple[str, str]:
-    """Return ``(key, source)``. ``source`` names where it came from, never the value."""
-    value = os.environ.get(KEY_ENV, "").strip()
-    if value:
-        return value, f"environment: {KEY_ENV}"
-    candidates = [env_file] if env_file is not None else [runner.REPO_ROOT / ".env", _main_checkout_env()]
-    from dotenv import dotenv_values
+def _public_url(url: str) -> str:
+    """*url* without userinfo, query or fragment: the part that may be written down."""
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises on a malformed port
+    except ValueError:
+        raise PreflightError("LLM_BASE_URL is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise PreflightError("LLM_BASE_URL must be an http(s) URL with a host")
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
 
-    for path in candidates:
-        if path is None or not path.is_file():
-            continue
-        found = (dotenv_values(path).get(KEY_ENV) or "").strip()
-        if found:
-            return found, f"env file: {path}"
-    searched = ", ".join(str(p) for p in candidates if p is not None)
-    raise PreflightError(f"{KEY_ENV} is not set in the environment or in {searched}")
+
+@dataclass(frozen=True)
+class Backend:
+    """The provider a live run calls, resolved from the app's settings."""
+
+    name: str
+    base_url: str = field(repr=False)
+    api_key: str = field(default="", repr=False)
+    key_source: str = "none"
+    headers: dict[str, str] = field(default_factory=dict, repr=False)  # gateway credential
+    cap_param: str = "max_tokens"
+    note: str | None = None
+
+    @property
+    def openrouter(self) -> bool:
+        return self.name == OPENROUTER
+
+    @property
+    def label(self) -> str:
+        return "OpenRouter" if self.openrouter else self.name
+
+    def request_headers(self) -> dict[str, str]:
+        if not self.api_key:
+            return dict(self.headers)
+        return {**self.headers, "Authorization": f"Bearer {self.api_key}"}
+
+    def redact(self, text: str) -> str:
+        """Remove every configured secret from *text* a provider sent back."""
+        parts = urlsplit(self.base_url)
+        for secret in (self.api_key, *self.headers.values(), parts.password, parts.query):
+            if secret and len(secret) >= MIN_SECRET_CHARS:
+                text = text.replace(secret, "[redacted]")
+        return text
+
+
+def load_backend(provider: str | None = None, env_file: Path | None = None) -> Backend:
+    """Resolve provider, base URL and key from ``AISettings``; *provider* overrides ``LLM_PROVIDER``.
+
+    ``LLM_API_KEY`` and ``LLM_BASE_URL`` belong to the configured provider, so an
+    override naming another provider uses neither: a key is never sent elsewhere.
+    """
+    from nakama_kun.ai.config import AISettings
+    from nakama_kun.ai.exceptions import ConfigurationError
+    from nakama_kun.ai.providers.presets import gateway_headers, get_preset
+
+    candidates = [env_file] if env_file is not None else [_main_checkout_env(), runner.REPO_ROOT / ".env"]
+    env_files = tuple(p for p in candidates if p is not None)  # a later file wins
+    options: dict[str, Any] = {"_env_file": env_files, "_env_ignore_empty": True}
+    settings = AISettings(**options)
+    configured = settings.llm_provider
+    name = (provider or configured).strip().lower()
+    note = None
+    if name != configured:
+        unused = [
+            env for env, value in ((KEY_ENV, settings.llm_api_key), ("LLM_BASE_URL", settings.llm_base_url)) if value
+        ]
+        if unused:
+            note = (
+                f"{' and '.join(unused)} not used: they belong to LLM_PROVIDER={configured}; "
+                f"set LLM_PROVIDER={name} to use them"
+            )
+        settings = settings.model_copy(update={"llm_provider": name, "llm_api_key": None, "llm_base_url": None})
+    try:
+        preset = get_preset(name)
+        if preset.wire != "openai":
+            raise PreflightError(
+                f"provider {name!r} uses the {preset.wire!r} wire format; "
+                "the live benchmark relay supports only OpenAI-compatible providers"
+            )
+        base_url = settings.base_url
+        headers = gateway_headers(settings)
+    except ConfigurationError as exc:
+        raise PreflightError(str(exc)) from exc
+    _public_url(base_url)
+    key = settings.llm_api_key.get_secret_value().strip() if settings.llm_api_key else ""
+    if not key and preset.requires_key:
+        searched = ", ".join(str(p) for p in env_files)
+        raise PreflightError(
+            f"{KEY_ENV} is not set for provider {name!r} in the environment or in {searched}"
+            + (f" ({note})" if note else "")
+        )
+    key_source = ("environment" if os.environ.get(KEY_ENV, "").strip() else "env file") if key else "none"
+    return Backend(name, base_url, key, key_source, headers, preset.output_cap_param, note)
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +190,7 @@ def load_api_key(env_file: Path | None = None) -> tuple[str, str]:
 
 
 def fetch_models(client: httpx.Client) -> list[dict[str, Any]]:
-    """GET the public model list (free, unauthenticated)."""
+    """GET OpenRouter's public model list (free, unauthenticated)."""
     try:
         resp = client.get("/models")
     except httpx.HTTPError as exc:
@@ -127,7 +212,7 @@ def _price(raw: dict[str, Any], key: str) -> float:
 
 @dataclass(frozen=True)
 class Pricing:
-    """Per-token USD prices pinned from the model list (an estimate basis)."""
+    """Per-token USD prices pinned before the run (an estimate basis)."""
 
     raw: dict[str, Any]
 
@@ -197,8 +282,29 @@ def resolve_model(models: list[dict[str, Any]], model_id: str, effort: str) -> d
     }
 
 
+def flat_model(
+    provider: str, model_id: str, price_in: float | None, price_out: float | None
+) -> tuple[dict[str, Any], str]:
+    """Model entry and price source for a provider without a public price list.
+
+    Prices are USD per million tokens from the command line. Only local
+    providers may leave them out (0).
+    """
+    given = [p for p in (price_in, price_out) if p is not None]
+    if any(not (math.isfinite(p) and p >= 0) for p in given):
+        raise PreflightError("--price-in and --price-out must be zero or positive")
+    if provider not in LOCAL_PROVIDERS and len(given) < 2:
+        raise PreflightError(
+            f"no known prices for provider {provider!r}: "
+            "pass both --price-in and --price-out (USD per million tokens)"
+        )
+    pricing = {"prompt": (price_in or 0.0) / 1e6, "completion": (price_out or 0.0) / 1e6}
+    source = "--price-in/--price-out" if given else "local provider default (0)"
+    return {"id": model_id, "canonical_slug": None, "pricing": pricing}, source
+
+
 def pinned_settings(effort: str, max_output_tokens: int) -> dict[str, Any]:
-    """Request settings added to every call, identical for every revision."""
+    """OpenRouter settings added to every call, identical for every revision."""
     settings: dict[str, Any] = {
         "max_tokens": max_output_tokens,
         "usage": {"include": True},
@@ -291,15 +397,15 @@ def end_with_user_turn(messages: list[dict[str, Any]]) -> tuple[list[dict[str, A
     return messages, False
 
 
-def _error_detail(data: Any) -> str:
-    """OpenRouter's error message plus the upstream provider's own text, if any.
+def _error_detail(data: Any, redact: Callable[[str], str] = str) -> str:
+    """The provider's error message plus, on OpenRouter, the upstream's own text.
 
     "Provider returned error" alone is not diagnosable; the upstream reason is
     in ``error.metadata.raw``. Response bodies never carry request headers.
     """
     error = (data.get("error") or {}) if isinstance(data, dict) else {}
     if not isinstance(error, dict):
-        return str(error)[:600]
+        return redact(str(error))[:600]
     raw_meta = error.get("metadata")
     meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     parts = [str(error.get("message") or "")]
@@ -307,7 +413,7 @@ def _error_detail(data: Any) -> str:
         parts.append(f"provider={meta['provider_name']}")
     if meta.get("raw"):
         parts.append(f"raw={meta['raw']}")
-    return " | ".join(p for p in parts if p)[:600]
+    return redact(" | ".join(p for p in parts if p))[:600]
 
 
 class Relay:
@@ -317,14 +423,14 @@ class Relay:
         self,
         socket_path: Path,
         client: httpx.Client,
-        api_key: str,
+        backend: Backend,
         model: dict[str, Any],
         settings: dict[str, Any],
         meter: SpendMeter,
     ) -> None:
         self.socket_path = socket_path
         self._client = client
-        self._key = api_key
+        self._backend = backend
         self._model = model
         self._settings = settings
         self._pricing = Pricing(model["pricing"])
@@ -338,6 +444,7 @@ class Relay:
                     reply = relay.process(json.loads(line))
                 except Exception as exc:  # never leak details such as headers
                     reply = {"error_kind": "relay", "detail": type(exc).__name__}
+                reply["provider_name"] = relay._backend.name
                 self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
 
         self._server = socketserver.ThreadingUnixStreamServer(str(socket_path), Handler)
@@ -358,7 +465,8 @@ class Relay:
         payload = request.get("payload") or {}
         messages, adjusted = end_with_user_turn(list(payload.get("messages") or []))
         payload = {**payload, "messages": messages}
-        max_out = int(self._settings["max_tokens"])
+        cap_param = self._backend.cap_param
+        max_out = int(self._settings[cap_param])
         cap = request.get("output_cap")
         if isinstance(cap, int) and cap > 0:
             max_out = min(max_out, cap)
@@ -370,7 +478,7 @@ class Relay:
             "messages": messages,
             **self._settings,
             "model": self._model["id"],
-            "max_tokens": max_out,
+            cap_param: max_out,
         }
         if payload.get("tools"):
             body["tools"] = payload["tools"]
@@ -379,9 +487,7 @@ class Relay:
         estimated: float | None = None
         try:
             try:
-                resp = self._client.post(
-                    "/chat/completions", json=body, headers={"Authorization": f"Bearer {self._key}"}
-                )
+                resp = self._client.post("/chat/completions", json=body, headers=self._backend.request_headers())
             except httpx.HTTPError as exc:
                 return {"error_kind": "network", "detail": type(exc).__name__}
             try:
@@ -390,7 +496,8 @@ class Relay:
                 data = {}
             if resp.status_code != 200 or "choices" not in data:
                 return {
-                    "error_kind": "status", "status_code": resp.status_code, "detail": _error_detail(data),
+                    "error_kind": "status", "status_code": resp.status_code,
+                    "detail": _error_detail(data, self._backend.redact),
                     "appended_user_turn": adjusted,
                 }
             estimated, provenance = self._estimate(data.get("usage"))
@@ -405,9 +512,10 @@ class Relay:
             self.meter.settle(worst, estimated)
 
     def _estimate(self, usage: Any) -> tuple[float | None, str]:
+        label = self._backend.label
         if not isinstance(usage, dict):
-            return None, "unknown: OpenRouter reported no usage"
-        cost = usage.get("cost")
+            return None, f"unknown: {label} reported no usage"
+        cost = usage.get("cost") if self._backend.openrouter else None
         if isinstance(cost, int | float) and not isinstance(cost, bool):
             return float(cost), "estimate: OpenRouter usage.cost (credits reported for this call, not a bill)"
         prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
@@ -416,7 +524,7 @@ class Relay:
                 self._pricing.estimate_usd(prompt, completion),
                 "estimate: reported tokens x pinned per-token pricing (not a bill)",
             )
-        return None, "unknown: OpenRouter reported no cost or tokens"
+        return None, f"unknown: {label} reported no cost or tokens"
 
 
 # ---------------------------------------------------------------------------
@@ -429,10 +537,13 @@ class LiveConfig:
     revision: str
     model: str
     repeats: int
-    max_usd: float
+    max_usd: float | None = None  # optional only for a free local provider
+    provider: str | None = None  # overrides LLM_PROVIDER
+    price_in: float | None = None  # USD per million tokens; not for OpenRouter
+    price_out: float | None = None
     cases: list[str] | None = None
     ablation: str = "none"
-    effort: str = DEFAULT_EFFORT
+    effort: str | None = None  # OpenRouter only; None means DEFAULT_EFFORT there
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     jobs: int = 2
     out: Path | None = None
@@ -503,13 +614,33 @@ def run_attempts(
 def run_live(config: LiveConfig, progress: Callable[[str], None] | None = None,
              transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """Preflight, then run every (case, repeat) through the relay. Fails closed."""
-    if config.max_usd is None or not config.max_usd > 0:
-        raise PreflightError("--max-usd is required and must be positive")
     if config.repeats < 1:
         raise PreflightError("--repeats must be at least 1")
     if config.ablation not in ABLATIONS:
         raise PreflightError(f"unknown ablation {config.ablation!r}")
-    api_key, key_source = load_api_key(config.env_file)
+    backend = load_backend(config.provider, config.env_file)
+    effort = config.effort or (DEFAULT_EFFORT if backend.openrouter else "none")
+    flat: tuple[dict[str, Any], str] | None = None
+    if backend.openrouter:
+        if config.price_in is not None or config.price_out is not None:
+            raise PreflightError("OpenRouter prices come from its model list; drop --price-in/--price-out")
+    else:
+        if effort != "none":
+            raise PreflightError(
+                f"--effort sets OpenRouter's reasoning parameter; provider {backend.name!r} takes only 'none'"
+            )
+        flat = flat_model(backend.name, config.model, config.price_in, config.price_out)
+    free = flat is not None and backend.name in LOCAL_PROVIDERS and not any(flat[0]["pricing"].values())
+    if config.max_usd is None:
+        if not free:
+            raise PreflightError("--max-usd is required and must be positive")
+        cap_usd = 0.0  # every price is 0, so a $0 cap is exact
+    elif not config.max_usd > 0:
+        raise PreflightError("--max-usd is required and must be positive")
+    else:
+        cap_usd = config.max_usd
+    if backend.note and progress:
+        progress(f"note: {backend.note}")
     mf = manifest.load_manifest()
     problems = manifest.validate(mf)
     if problems:
@@ -519,13 +650,18 @@ def run_live(config: LiveConfig, progress: Callable[[str], None] | None = None,
     if unknown_ids:
         raise PreflightError(f"unknown case ids: {unknown_ids}")
     selected = [c for c in mf.cases if not config.cases or c["id"] in config.cases]
-    with httpx.Client(base_url=OPENROUTER_BASE_URL, timeout=REQUEST_TIMEOUT_S, transport=transport) as client:
-        model = resolve_model(fetch_models(client), config.model, config.effort)
-        settings = pinned_settings(config.effort, config.max_output_tokens)
-        meter = SpendMeter(config.max_usd)
+    with httpx.Client(base_url=backend.base_url, timeout=REQUEST_TIMEOUT_S, transport=transport) as client:
+        if flat is None:
+            model = resolve_model(fetch_models(client), config.model, effort)
+            price_source = "OpenRouter model list"
+            settings = pinned_settings(effort, config.max_output_tokens)
+        else:
+            model, price_source = flat
+            settings = {backend.cap_param: config.max_output_tokens}
+        meter = SpendMeter(cap_usd)
         floor = Pricing(model["pricing"]).worst_case_usd(REQUEST_OVERHEAD_TOKENS, 1)
-        if floor > config.max_usd:
-            raise PreflightError(f"--max-usd {config.max_usd} cannot cover even one minimal call")
+        if floor > cap_usd:
+            raise PreflightError(f"--max-usd {cap_usd} cannot cover even one minimal call")
         with tempfile.TemporaryDirectory(prefix="bench-live-") as tmp:
             root = Path(tmp)
             rev = runner.stage_revision(config.revision, root / "rev")
@@ -534,12 +670,12 @@ def run_live(config: LiveConfig, progress: Callable[[str], None] | None = None,
             out = config.out or (LIVE_RESULTS / sha[:12] / config.ablation)
             if out.exists() and any(out.iterdir()):
                 raise PreflightError(f"{out} is not empty; live ledgers are never overwritten")
-            header = _header(config, rev, model, settings, key_source, selected)
+            header = _header(config, rev, model, settings, backend, price_source, cap_usd, selected)
             plan = [(c, r) for r in range(1, config.repeats + 1) for c in selected]
             work_root = root / "cases"
             work_root.mkdir()
             sock = root / "relay.sock"
-            with Relay(sock, client, api_key, model, settings, meter):
+            with Relay(sock, client, backend, model, settings, meter):
                 def run_one(case: dict[str, Any], repeat: int) -> dict[str, Any]:
                     return runner.run_case(
                         case, rev, "auto", work_root,
@@ -563,15 +699,25 @@ def _header(
     rev: runner.Revision,
     model: dict[str, Any],
     settings: dict[str, Any],
-    key_source: str,
+    backend: Backend,
+    price_source: str,
+    cap_usd: float,
     selected: list[dict[str, Any]],
 ) -> dict[str, Any]:
     mf = manifest.load_manifest()
+    provider_arg = "" if backend.openrouter else f" --provider {backend.name}"
+    spend_args = "".join(
+        f" {flag} {value}"
+        for flag, value in (
+            ("--max-usd", config.max_usd), ("--price-in", config.price_in), ("--price-out", config.price_out)
+        )
+        if value is not None
+    )
     cases_arg = f" --cases {','.join(config.cases)}" if config.cases else ""
     return {
         "event": "live_header",
         "mode": MODE_LIVE,
-        "label": LIVE_LABEL,
+        "label": LIVE_LABEL.format(provider=backend.label),
         "harness_version": HARNESS_VERSION,
         "fixture_revision": mf.fixture_revision,
         "manifest_sha256": manifest.manifest_digest(),
@@ -580,7 +726,12 @@ def _header(
             "requested": rev.requested, "sha": rev.sha, "tree_sha": rev.tree_sha,
             "dirty_src": rev.dirty, "app_source_sha256": rev.source_digest, "origin": rev.origin,
         },
-        "provider": {"name": "openrouter", "base_url": OPENROUTER_BASE_URL, "key_source": key_source.split(":")[0]},
+        "provider": {
+            "name": backend.name,
+            "base_url": _public_url(backend.base_url),
+            "key_source": backend.key_source,
+            "price_source": price_source,
+        },
         "model": model,
         "settings": settings,
         "payload_adjustments": PAYLOAD_ADJUSTMENTS,
@@ -588,11 +739,11 @@ def _header(
         "ablation": config.ablation,
         "repeats": config.repeats,
         "plan": [c["id"] for c in selected],
-        "max_usd": config.max_usd,
+        "max_usd": cap_usd,
         "environment": runner.environment_info(),
         "invocation": (
-            f"python -m bench live --revision {config.revision} --model {config.model} "
-            f"--repeats {config.repeats} --max-usd {config.max_usd}{cases_arg} --ablation {config.ablation}"
+            f"python -m bench live --revision {config.revision}{provider_arg} --model {config.model} "
+            f"--repeats {config.repeats}{spend_args}{cases_arg} --ablation {config.ablation}"
         ),
     }
 

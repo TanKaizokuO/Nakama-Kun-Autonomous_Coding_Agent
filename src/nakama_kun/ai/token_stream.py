@@ -2,7 +2,7 @@
 
 A UI installs a sink with :func:`token_sink` around the work it runs. Inside that
 scope, :func:`complete_text` streams the model reply through the provider and
-forwards each token to the sink, then returns the full text. Outside a scope it is
+forwards each piece of text to the sink, then returns the full text. Outside a scope it is
 a plain non-streaming call, so callers without a UI are unaffected.
 
 The sink is a context variable, so it reaches LangGraph nodes and other tasks
@@ -17,6 +17,7 @@ from contextvars import ContextVar
 
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message
+from nakama_kun.ai.models.stream import StreamEnd, TextDelta
 
 TokenSink = Callable[[str], Awaitable[None]]
 
@@ -44,8 +45,10 @@ async def complete_text(
         response = await provider.generate(list(messages))
         return response.content
 
-    parts: list[str] = []
-    async for token in provider.generate_stream(list(messages)):
-        parts.append(token)
-        await sink(token)
-    return "".join(parts)
+    content: str | None = None
+    async for event in provider.generate_stream(list(messages)):
+        if isinstance(event, TextDelta):
+            await sink(event.text)
+        elif isinstance(event, StreamEnd):
+            content = event.response.content
+    return content

@@ -7,6 +7,7 @@ from loguru import logger
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.response import AIResponse
+from nakama_kun.ai.models.stream import TextDelta
 from nakama_kun.ai.prompts.system_prompt import DEFAULT_SYSTEM_PROMPT
 
 
@@ -67,9 +68,10 @@ class ChatService:
         full_content = []
 
         try:
-            async for token in self.provider.generate_stream(messages):
-                full_content.append(token)
-                yield token
+            async for event in self.provider.generate_stream(messages):
+                if isinstance(event, TextDelta):
+                    full_content.append(event.text)
+                    yield event.text
 
             latency = time.perf_counter() - start_time
             content_str = "".join(full_content)

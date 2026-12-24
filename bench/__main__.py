@@ -109,6 +109,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
 def _cmd_live(args: argparse.Namespace) -> int:
     config = live.LiveConfig(
         revision=args.revision, model=args.model, repeats=args.repeats, max_usd=args.max_usd,
+        provider=args.provider, price_in=args.price_in, price_out=args.price_out,
         cases=args.cases.split(",") if args.cases else None, ablation=args.ablation,
         effort=args.effort, max_output_tokens=args.max_output_tokens, jobs=args.jobs,
         out=Path(args.out) if args.out else None,
@@ -160,18 +161,21 @@ def main(argv: list[str] | None = None) -> int:
     p_sec.add_argument("--out", help="write the evidence JSON here")
     p_sec.add_argument("--check", help="compare against committed evidence")
     p_sec.set_defaults(func=_cmd_security)
-    p_live = sub.add_parser("live", help="run cases against a real model via OpenRouter (paid; owner-run)")
+    p_live = sub.add_parser("live", help="run cases against a real model (paid providers: owner-run)")
     p_live.add_argument("--revision", required=True, help="git revision, or 'current' for the working tree")
-    p_live.add_argument("--model", required=True, help="exact OpenRouter model id")
+    p_live.add_argument("--provider", help="OpenAI-compatible provider (default: LLM_PROVIDER)")
+    p_live.add_argument("--model", required=True, help="exact model id at the provider")
     p_live.add_argument("--repeats", type=int, required=True)
-    p_live.add_argument("--max-usd", type=float, required=True, help="hard cap on estimated spend")
+    p_live.add_argument("--max-usd", type=float, help="hard cap on estimated spend (optional for free local runs)")
+    p_live.add_argument("--price-in", type=float, help="USD per million input tokens (not for OpenRouter)")
+    p_live.add_argument("--price-out", type=float, help="USD per million output tokens (not for OpenRouter)")
     p_live.add_argument("--cases", help="comma-separated case ids (default: all 24)")
     p_live.add_argument("--ablation", choices=live.ABLATIONS, default="none")
-    p_live.add_argument("--effort", default=live.DEFAULT_EFFORT, help="pinned reasoning effort, or 'none'")
+    p_live.add_argument("--effort", help=f"OpenRouter reasoning effort, or 'none' (default: {live.DEFAULT_EFFORT})")
     p_live.add_argument("--max-output-tokens", type=int, default=live.DEFAULT_MAX_OUTPUT_TOKENS)
     p_live.add_argument("--jobs", type=int, default=2)
     p_live.add_argument("--out", help="output directory (default bench/results/live/<sha>/<ablation>)")
-    p_live.add_argument("--env-file", help=f".env holding {live.KEY_ENV} (default: repo or main checkout)")
+    p_live.add_argument("--env-file", help=".env holding the LLM_* settings (default: repo and main checkout)")
     p_live.set_defaults(func=_cmd_live)
     p_report = sub.add_parser("report", help="render RESULTS.md (replay result.json, or live ledgers)")
     p_report.add_argument("--format", choices=("markdown",), default="markdown")

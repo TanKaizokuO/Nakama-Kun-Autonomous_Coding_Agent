@@ -8,6 +8,7 @@ import pytest
 
 from nakama_kun.ai.models.plan import Plan, parse_plan
 from nakama_kun.ai.models.response import AIResponse, TokenUsage
+from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta
 from nakama_kun.ai.prompts.system_prompt import PLANNER_SYSTEM_PROMPT
 from nakama_kun.ai.services.planner_service import PlannerService
 from nakama_kun.core.constants import NavSignal
@@ -148,8 +149,10 @@ class TestPlanMode:
         chat_service.provider.settings.model = "test-model"
         pending = list(responses)
 
-        async def _stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[str]:
-            yield pending.pop(0).content
+        async def _stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[StreamEvent]:
+            response = pending.pop(0)
+            yield TextDelta(text=response.content or "")
+            yield StreamEnd(response=response)
 
         chat_service.provider.generate = AsyncMock(side_effect=lambda *_a, **_k: pending.pop(0))
         chat_service.provider.generate_stream = _stream
