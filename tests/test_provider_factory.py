@@ -46,6 +46,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "LLM_MODEL",
         "LLM_BASE_URL",
         "LLM_API_KEY",
+        "LLM_TIMEOUT_S",
         "AGENTLEDGER_CREDENTIAL",
         "GATEWAY_CREDENTIAL",
         "OPENAI_API_KEY",
@@ -151,6 +152,25 @@ async def test_each_provider_calls_its_url_with_its_model(
     assert response.content == "ok"
     assert str(server.requests[0].url) == f"{url}/chat/completions"
     assert server.body["model"] == model
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("value", "seconds"), [(None, 60.0), ("600", 600.0)])
+async def test_a_request_waits_as_long_as_configured(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, value: str | None, seconds: float
+) -> None:
+    if value:
+        monkeypatch.setenv("LLM_TIMEOUT_S", value)
+    await create_provider(_settings(**GATEWAY)).generate(MSGS)
+
+    assert server.requests[0].extensions["timeout"]["read"] == seconds
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "inf", "nan", "soon"])
+def test_an_unusable_timeout_is_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("LLM_TIMEOUT_S", value)
+    with pytest.raises(ValueError, match="LLM_TIMEOUT_S"):
+        _settings()
 
 
 @pytest.mark.anyio

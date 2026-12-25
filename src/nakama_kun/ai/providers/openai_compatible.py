@@ -157,7 +157,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 # Given no key the SDK reads OPENAI_API_KEY and would send it here.
                 api_key=key or "not-needed",
                 base_url=self.settings.base_url,
-                timeout=60.0,
+                timeout=self.settings.llm_timeout_s,
                 http_client=http_client,
             )
         return self._client
