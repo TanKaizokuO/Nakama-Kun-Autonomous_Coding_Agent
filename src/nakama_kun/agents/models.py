@@ -182,7 +182,7 @@ class SupervisorDecision(BaseModel):
     """Structured decision returned by the Supervisor Agent."""
 
     rationale: str = Field(description="Detailed explanation/reasoning of the supervisor's choices.")
-    next_agents: list[str] = Field(description="List of agent roles/names to execute next. Agents in one list are scheduled together, and their execution order is not guaranteed.")
+    next_agents: list[str] = Field(description="The one agent to execute next. If several are named, only the first one runs.")
     delegations: list[TaskDelegation] = Field(default_factory=list, description="The list of task delegations managed by the supervisor.")
     status: str = Field(description="The overall task status: planning, executing, reviewing, done, failed.")
 

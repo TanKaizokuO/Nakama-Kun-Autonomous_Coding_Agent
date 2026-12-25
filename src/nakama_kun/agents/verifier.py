@@ -92,8 +92,6 @@ class VerifierAgent(BaseAgent):
                 "tests_total": len(report.command_results),
             }
         }
-        history = list(state.get("agent_history", []))
-        history.append(log_entry)
         
         return {
             "verification_report": report,
@@ -101,7 +99,7 @@ class VerifierAgent(BaseAgent):
             "created_artifacts": created_artifacts,
             "missing_artifacts": missing_artifacts,
             "status": "reviewing",
-            "agent_history": history,
+            "agent_history": [log_entry],
             "messages": [
                 Message(role="assistant", content=f"Verifier completed verification: {report.summary}")
             ],

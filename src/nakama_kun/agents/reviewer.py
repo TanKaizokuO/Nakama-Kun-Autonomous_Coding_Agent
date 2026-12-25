@@ -222,8 +222,6 @@ class ReviewerAgent(BaseAgent):
                 "feedback": feedback
             }
         }
-        history = list(state.get("agent_history", []))
-        history.append(log_entry)
 
         # Build updates matching make_reviewer_node
         status = "done" if approved else "planning"
@@ -232,7 +230,7 @@ class ReviewerAgent(BaseAgent):
             "reviewer_feedback": feedback if not approved else None,
             "reviewer_route": route_to if not approved else None,
             "status": status,
-            "agent_history": history,
+            "agent_history": [log_entry],
             "messages": [
                 Message(role="assistant", content=f"Reviewer results:\n{raw_text}")
             ]

@@ -26,8 +26,13 @@ from nakama_kun.orchestration.nodes import (
 from nakama_kun.orchestration.state import AgentState
 from nakama_kun.tools import ToolRegistry, ToolRouter
 
+# A backstop only: the rejection, retry and cycle checks end a run first. The supervisor and one
+# agent take two steps, so planning, retrieval, two passes of five agents (the second after a
+# rejection) and the final response need 26. The rest is room for a supervisor that reorders them.
+RECURSION_LIMIT = 40
 
-def route_from_supervisor(state: AgentState) -> str | list[str]:
+
+def route_from_supervisor(state: AgentState) -> str:
     """Determine the next node(s) to execute based on Supervisor decisions."""
     status = state.get("status", "planning")
     if status == "done":
@@ -91,26 +96,17 @@ def route_from_supervisor(state: AgentState) -> str | list[str]:
         "final_response": "final_response",
     }
 
-    routed_nodes = []
-    for na in next_agents:
-        node = mapping.get(na)
-        if node:
-            routed_nodes.append(node)
-
-    if not routed_nodes:
+    # One node per step: nodes write the same single-write state fields.
+    routed_node = next((mapping[na] for na in next_agents if na in mapping), None)
+    if routed_node is None:
         logger.warning(f"[LangGraph] Scheduled agents {next_agents} could not be mapped. Routing to final response.")
         return "final_response"
 
     from nakama_kun.utils.telemetry import TelemetryCollector
-    pending = [rn for rn in routed_nodes if rn != "final_response"]
-    TelemetryCollector.get_instance().set_pending_nodes(pending)
+    TelemetryCollector.get_instance().set_pending_nodes([] if routed_node == "final_response" else [routed_node])
 
-    if len(routed_nodes) == 1:
-        logger.info(f"[LangGraph] Supervisor routing to single node: {routed_nodes[0]}")
-        return routed_nodes[0]
-
-    logger.info(f"[LangGraph] Supervisor scheduling nodes together in one step: {routed_nodes}")
-    return routed_nodes
+    logger.info(f"[LangGraph] Supervisor routing to node: {routed_node}")
+    return routed_node
 
 
 def route_after_review(state: AgentState) -> str:
@@ -197,12 +193,12 @@ def wrap_node_with_telemetry(node_name: str, node_func: Any) -> Any:
 
 
 class ConfiguredStateGraph(StateGraph[AgentState]):
-    """Subclass of StateGraph that automatically sets a default recursion limit of 20 when compiled."""
+    """Subclass of StateGraph that sets RECURSION_LIMIT as the default when compiled."""
     def compile(self, *args: Any, **kwargs: Any) -> Any:
         compiled = super().compile(*args, **kwargs)
         if not hasattr(compiled, "config") or compiled.config is None:
             compiled.config = {}
-        compiled.config["recursion_limit"] = 20
+        compiled.config["recursion_limit"] = RECURSION_LIMIT
         return compiled
 
 

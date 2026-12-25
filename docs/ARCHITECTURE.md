@@ -104,7 +104,7 @@ Nakama-kun follows a strict layered architecture to prevent circular dependencie
 
 ## 3. Cognitive Workflow: The LangGraph State Machine
 
-The cognitive backbone of Nakama-kun is a state machine compiled using LangGraph. The workflow coordinates sequential and feedback-loop control paths. The Supervisor can also route to several nodes in one step, but overlapping execution of those nodes is not verified.
+The cognitive backbone of Nakama-kun is a state machine compiled using LangGraph. The workflow coordinates sequential and feedback-loop control paths. The Supervisor routes to one node per step.
 
 ```mermaid
 stateDiagram-v2
