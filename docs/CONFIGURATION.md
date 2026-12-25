@@ -13,7 +13,7 @@ Declared in [config.py](../src/nakama_kun/ai/config.py):
 - **`LLM_BASE_URL`** (string, optional): Endpoint override. Required for `agentledger` and `agentledger-anthropic`. For `agentledger-anthropic` give the root without `/v1`: the SDK appends `/v1/messages`.
 - **`LLM_API_KEY`** (SecretStr): Key for the LLM provider. Not needed for `ollama`, `vllm`, `lmstudio`, `agentledger` or `agentledger-anthropic`. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are never used.
 - **`LLM_SUPPORTS_TOOLS`** (boolean, optional): Whether the model can call tools. Overrides the built-in table, mainly for local models.
-- **`AGENTLEDGER_CREDENTIAL`** (SecretStr): Sent as the `x-agentledger-credential` header, only by providers `agentledger` and `agentledger-anthropic`.
+- **`AGENTLEDGER_CREDENTIAL`** (SecretStr): Sent as the `x-agentledger-credential` header, only by providers `agentledger` and `agentledger-anthropic`. The same two label each request of a task with `x-agentledger-session` (a random task id) and `x-agentledger-user` (a keyed hash of who started it), see [SECURITY.md](SECURITY.md#gateway-labels).
 - **`HF_TOKEN`** (string, optional): Hugging Face token for downloading local models.
 
 `anthropic` and `agentledger-anthropic` use the Anthropic Messages API; every other provider uses the OpenAI chat completions API. `gemini` goes through [Google's OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). There is deliberately no native Gemini backend, because it would bypass the AgentLedger gateway.

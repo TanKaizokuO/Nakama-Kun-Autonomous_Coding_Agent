@@ -131,6 +131,22 @@ scoped credential and the kill switch.
 - The workspace summary and long-term memory enter planner prompts without a label.
 - Redaction is pattern matching. A bare secret with no recognisable name or shape is not masked.
 
+## Gateway labels
+
+With an AgentLedger provider, every model request made inside a task carries two labels, so the gateway can
+tie its events and alerts to that task. No other provider receives them.
+
+| Header | Value |
+| :--- | :--- |
+| `x-agentledger-session` | The task's UUID. For agent runs from the CLI, Telegram and the web app it is the id in the task history. A Telegram chat id is never sent. |
+| `x-agentledger-user` | First 32 hex digits of an HMAC-SHA256 of the user, keyed with `AGENTLEDGER_CREDENTIAL`: the Telegram user id, or one fixed value for the CLI and the web app. |
+
+- The gateway stores labels unmasked. Whoever reads its events cannot turn the hash back into a user id
+  without the credential; whoever holds the credential can test guesses.
+- A new credential gives every user a new hash, so counts do not carry over a rotation.
+- Labels are not proof of identity: a compromised Nakama can send any value. The gateway only uses them to
+  add ways to be caught.
+
 ## Execution lifecycle
 
 - **Asynchronous**: `asyncio.create_subprocess_exec` / `_shell`; the event loop stays responsive.

@@ -86,6 +86,12 @@ def authorized_only(
     return wrapper
 
 
+def _label_user(update: Update) -> str:
+    """Who asked, for ``task_label``; only a keyed hash of it leaves the process."""
+    user = update.effective_user
+    return f"telegram:{user.id if user else 'unknown'}"
+
+
 @authorized_only
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Send welcome message explaining bot commands."""
@@ -194,7 +200,9 @@ async def _run_ask_logic(
     )
 
     from nakama_kun.utils.telemetry import request_context
-    with request_context(question, session_id=f"telegram_{chat_id}", workflow="rag_chat"):
+    with request_context(
+        question, session_id=f"telegram_{chat_id}", workflow="rag_chat", user=_label_user(update)
+    ):
         try:
             from nakama_kun.ai.config import AISettings
             from nakama_kun.ai.factory import create_provider
@@ -289,7 +297,9 @@ async def plan_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     )
 
     from nakama_kun.utils.telemetry import request_context
-    with request_context(goal, session_id=f"telegram_{chat_id}", workflow="planner_workflow"):
+    with request_context(
+        goal, session_id=f"telegram_{chat_id}", workflow="planner_workflow", user=_label_user(update)
+    ):
         try:
             from nakama_kun.ai.config import AISettings
             from nakama_kun.ai.factory import create_provider
@@ -422,7 +432,9 @@ async def agent_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
     from nakama_kun.utils.telemetry import request_context
-    with request_context(task, session_id=f"telegram_{chat_id}", workflow="agent_execution"):
+    with request_context(
+        task, session_id=f"telegram_{chat_id}", workflow="agent_execution", user=_label_user(update)
+    ):
         try:
             from nakama_kun.ai.config import AISettings
             from nakama_kun.ai.factory import create_provider
