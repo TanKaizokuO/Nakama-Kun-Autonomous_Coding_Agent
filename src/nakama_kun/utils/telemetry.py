@@ -40,10 +40,21 @@ logger.configure(patcher=patch_record)
 
 
 @contextlib.contextmanager
-def request_context(query: str, session_id: str | None = None, workflow: str = "general") -> Iterator[str]:
-    """Context manager to scope a user request, auto-generate tracing IDs, and emit lifecycle events."""
+def request_context(
+    query: str,
+    session_id: str | None = None,
+    workflow: str = "general",
+    task_id: str | None = None,
+    user: str | None = None,
+) -> Iterator[str]:
+    """Context manager to scope a user request, auto-generate tracing IDs, and emit lifecycle events.
+
+    ``task_id`` and ``user`` label the model calls for a gateway, see ``ai/task_label.py``.
+    ``session_id`` stays local: it can contain a chat id.
+    """
     import uuid
 
+    from nakama_kun.ai.task_label import task_label
     from nakama_kun.orchestration.task_classifier import TaskClassifier
     from nakama_kun.utils.telemetry_events import (
         RequestCompleted,
@@ -96,7 +107,8 @@ def request_context(query: str, session_id: str | None = None, workflow: str = "
     ))
 
     try:
-        yield req_id
+        with task_label(task_id, user):
+            yield req_id
         # Emit RequestCompleted
         elapsed = time.time() - start_time
         collector.emit(RequestCompleted(

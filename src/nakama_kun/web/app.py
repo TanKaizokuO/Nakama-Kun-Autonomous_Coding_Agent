@@ -476,7 +476,7 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
     mcp_manager = MCPManager(workspace_root=ctx.workspace_root, approval_provider=ctx.approval_provider)
     
     try:
-        with request_context(text, session_id=f"web_agent_{task_id}", workflow="agent_execution"):
+        with request_context(text, session_id=f"web_agent_{task_id}", workflow="agent_execution", task_id=task_id):
             # Load MCP tools
             await mcp_manager.connect_all()
             mcp_tools = await mcp_manager.get_tools()

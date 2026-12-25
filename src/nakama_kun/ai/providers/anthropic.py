@@ -24,6 +24,7 @@ from nakama_kun.ai.models.response import AIResponse, TokenUsage
 from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta, ToolCallDelta
 from nakama_kun.ai.providers.presets import (
     gateway_headers,
+    gateway_label_headers,
     gateway_refusal,
     get_preset,
 )
@@ -261,6 +262,8 @@ class AnthropicProvider(LLMProvider):
                     {"name": name, "input_schema": {"type": "object"}} for name in names
                 ]
                 kwargs["tool_choice"] = {"type": "none"}
+        if labels := gateway_label_headers(self.settings):
+            kwargs["extra_headers"] = labels
         return kwargs
 
     def _emit_completed(

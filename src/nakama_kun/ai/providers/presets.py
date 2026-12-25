@@ -1,11 +1,14 @@
 """What the configuration layer knows about each provider."""
 
+import hashlib
+import hmac
 import json
 from dataclasses import dataclass
 from typing import Literal
 
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.exceptions import ConfigurationError, GatewayRefusedError
+from nakama_kun.ai.task_label import current_task_label
 
 
 @dataclass(frozen=True)
@@ -118,3 +121,22 @@ def gateway_headers(settings: AISettings) -> dict[str, str]:
             "Set AGENTLEDGER_CREDENTIAL."
         )
     return {header: credential.get_secret_value()}
+
+
+def gateway_label_headers(settings: AISettings) -> dict[str, str]:
+    """Labels of the current task for a gateway provider; empty for every other.
+
+    Send them per request: a provider outlives a task. The gateway stores labels
+    unmasked, so the user leaves only as a hash, keyed with the credential
+    because chat user ids are short enough to guess.
+    """
+    label = current_task_label()
+    credentials = gateway_headers(settings)
+    if label is None or not credentials:
+        return {}
+    key = next(iter(credentials.values())).encode()
+    user = hmac.new(key, f"nakama-user:{label.user}".encode(), hashlib.sha256)
+    return {
+        "x-agentledger-session": label.task_id,
+        "x-agentledger-user": user.hexdigest()[:32],
+    }

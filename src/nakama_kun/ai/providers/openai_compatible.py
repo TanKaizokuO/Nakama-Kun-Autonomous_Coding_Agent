@@ -29,6 +29,7 @@ from nakama_kun.ai.models.response import AIResponse, TokenUsage
 from nakama_kun.ai.models.stream import StreamEnd, StreamEvent, TextDelta, ToolCallDelta
 from nakama_kun.ai.providers.presets import (
     gateway_headers,
+    gateway_label_headers,
     gateway_refusal,
     get_preset,
 )
@@ -221,6 +222,8 @@ class OpenAICompatibleProvider(LLMProvider):
             kwargs["tools"] = tools
         if tool_choice:
             kwargs["tool_choice"] = tool_choice
+        if labels := gateway_label_headers(self.settings):
+            kwargs["extra_headers"] = labels
         return kwargs
 
     def _emit_completed(
