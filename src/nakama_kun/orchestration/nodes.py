@@ -907,8 +907,7 @@ def make_reviewer_node(chat_service: ChatService, workspace_root: str | None = N
                     + "\n\nTask cannot be marked complete."
                 )
                 logger.info("[LangGraph] QA Review: deterministic required-artifact gate rejected.")
-                history = list(state.get("agent_history", []))
-                history.append({
+                history = [{
                     "agent": "ReviewerAgent",
                     "thought": "Rejected due to missing required artifacts.",
                     "handoff": {
@@ -918,7 +917,7 @@ def make_reviewer_node(chat_service: ChatService, workspace_root: str | None = N
                         "bugs": ["Missing required artifacts"],
                         "risks": []
                     }
-                })
+                }]
                 return {
                     "reviewer_feedback": feedback,
                     "reviewer_route": "planner",
@@ -1533,8 +1532,7 @@ def make_reviewer_agent_node(chat_service: ChatService, workspace_root: str | No
                     + "\n\nTask rejected due to security concerns."
                 )
                 logger.info("[LangGraph] QA Review: deterministic security gate rejected.")
-                history = list(state.get("agent_history", []))
-                history.append({
+                history = [{
                     "agent": "ReviewerAgent",
                     "thought": "Rejected due to security vulnerabilities or blocked actions.",
                     "handoff": {
@@ -1544,7 +1542,7 @@ def make_reviewer_agent_node(chat_service: ChatService, workspace_root: str | No
                         "bugs": vulnerabilities + blocked_actions,
                         "risks": []
                     }
-                })
+                }]
                 return {
                     "reviewer_feedback": feedback,
                     "reviewer_route": "coder",
@@ -1562,8 +1560,7 @@ def make_reviewer_agent_node(chat_service: ChatService, workspace_root: str | No
                 + "\n\nTask cannot be marked complete."
             )
             logger.info("[LangGraph] QA Review: deterministic required-artifact gate rejected.")
-            history = list(state.get("agent_history", []))
-            history.append({
+            history = [{
                 "agent": "ReviewerAgent",
                 "thought": "Rejected due to missing required artifacts.",
                 "handoff": {
@@ -1573,7 +1570,7 @@ def make_reviewer_agent_node(chat_service: ChatService, workspace_root: str | No
                     "bugs": ["Missing required artifacts"],
                     "risks": []
                 }
-            })
+            }]
             return {
                 "reviewer_feedback": feedback,
                 "reviewer_route": "planner",
@@ -1588,8 +1585,7 @@ def make_reviewer_agent_node(chat_service: ChatService, workspace_root: str | No
         proof = retrieval_goal_proven(state)
         if proof.goal_satisfied:
             logger.info(f"[LangGraph] Retrieval targets proven — auto-approving. {proof.explanation}")
-            history = list(state.get("agent_history", []))
-            history.append({
+            history = [{
                 "agent": "ReviewerAgent",
                 "thought": f"Auto-approved retrieval task: {proof.explanation}",
                 "handoff": {
@@ -1599,7 +1595,7 @@ def make_reviewer_agent_node(chat_service: ChatService, workspace_root: str | No
                     "risks": [],
                     "feedback": None
                 }
-            })
+            }]
             return {
                 "reviewer_feedback": None,
                 "reviewer_route": None,

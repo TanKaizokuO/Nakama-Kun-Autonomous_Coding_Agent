@@ -236,6 +236,15 @@ Please provide your rationale, task delegations updates, and specify the next ag
             logger.warning("[SupervisorAgent] Falling back to deterministic sequential scheduling.")
             decision = self._get_fallback_decision(state, current_delegations)
 
+        # Every agent writes shared state such as ``status``, which accepts one
+        # write per graph step, so one agent runs per step. The supervisor
+        # decides again after it. Trimmed here, before the decision is recorded,
+        # so that the history names only agents that run.
+        if len(decision.next_agents) > 1:
+            chosen = next((a for a in decision.next_agents if self.registry.get_agent(a)), "final_response")
+            logger.info(f"[SupervisorAgent] {decision.next_agents} requested; running {chosen} first.")
+            decision.next_agents = [chosen]
+
         # Update delegation history
         for agent_name in decision.next_agents:
             delegation_history.append({

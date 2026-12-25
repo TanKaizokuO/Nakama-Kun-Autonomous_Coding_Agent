@@ -75,12 +75,11 @@ def disable_verifier() -> None:
         async def verifier_agent_node(state: Any) -> dict[str, Any]:
             from nakama_kun.ai.models.message import Message
 
-            history = list(state.get("agent_history", []))
-            history.append({
+            history = [{
                 "agent": "VerifierAgent",
                 "thought": "Verification disabled for this benchmark ablation.",
                 "handoff": {"summary": "verification skipped (ablation)", "skipped": True},
-            })
+            }]
             return {
                 "status": "reviewing",
                 "agent_history": history,

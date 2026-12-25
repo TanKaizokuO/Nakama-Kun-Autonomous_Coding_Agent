@@ -64,7 +64,7 @@ class ExecutorAgent(BaseAgent):
                 "created_artifacts": list(state.get("created_artifacts", [])),
                 "research_budget_remaining": state.get("research_budget_remaining", 15),
                 "delivery_mode": state.get("delivery_mode", False),
-                "agent_history": list(state.get("agent_history", [])),
+                "agent_history": [],
                 "status": "reviewing",
                 "goal_satisfied": True,
             }
@@ -324,8 +324,6 @@ class ExecutorAgent(BaseAgent):
                 "tool_results_count": len(new_tool_results)
             }
         }
-        history = list(state.get("agent_history", []))
-        history.append(log_entry)
 
         return {
             "messages": new_messages,
@@ -333,7 +331,7 @@ class ExecutorAgent(BaseAgent):
             "created_artifacts": created_artifacts,
             "research_budget_remaining": research_budget_remaining,
             "delivery_mode": delivery_mode,
-            "agent_history": history,
+            "agent_history": [log_entry],
             "status": "reviewing",
             "goal_satisfied": goal_satisfied,
             "early_stop_telemetry": early_stop_telemetry,

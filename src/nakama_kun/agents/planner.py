@@ -223,8 +223,6 @@ class PlannerAgent(BaseAgent):
             "handoff": plan.model_dump() if plan else {"raw_response": raw_text},
         }
 
-        history = list(state.get("agent_history", []))
-        history.append(log_entry)
 
         # Prepare outputs matching make_planner_node expectations
         planned_artifacts = plan.required_artifacts if plan else []
@@ -237,7 +235,7 @@ class PlannerAgent(BaseAgent):
             "required_artifacts": required_artifacts,
             "created_artifacts": created_artifacts,
             "missing_artifacts": missing_artifacts,
-            "agent_history": history,
+            "agent_history": [log_entry],
             "status": "executing",
             "messages": [
                 Message(role="assistant", content=f"Planner proposed Plan:\n{raw_text}")

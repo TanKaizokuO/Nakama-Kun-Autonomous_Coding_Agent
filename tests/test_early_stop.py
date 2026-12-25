@@ -368,6 +368,27 @@ async def test_graph_absent_target_does_not_succeed(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_graph_runs_only_the_first_of_several_scheduled_agents(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    result, _ = await _run_graph(
+        root,
+        "Which hosts do conf/db_primary.conf and conf/db_replica.conf point at?",
+        [("read_file", {"path": "conf/db_primary.conf"})],
+        [
+            _decision(["UnknownAgent", "CoderAgent", "SecurityAgent", "final_response"]),
+            _decision(["final_response"], status="done"),
+        ],
+    )
+    history = result["agent_history"]
+    scheduled = [h["handoff"]["next_agents"] for h in history if h["agent"] == "SupervisorAgent"]
+    # The recorded decision names what ran, not what was asked for.
+    assert scheduled == [["CoderAgent"], ["final_response"]]
+    assert "SecurityAgent" not in result["agent_outputs"]
+    # Every entry is recorded once: the history reducer appends what a node returns.
+    assert _coder_runs(result) == 1
+
+
+@pytest.mark.anyio
 async def test_graph_retrieval_cannot_mutate_workspace(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     before = _tree_hash(root)

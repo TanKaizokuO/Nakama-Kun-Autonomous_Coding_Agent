@@ -71,7 +71,7 @@ sequenceDiagram
     end
 ```
 
-The diagram shows one typical order of hand-offs, not a guarantee. The Supervisor chooses agents at run time, one decision can name several agents, and the graph then routes to all of them in one step. Overlapping execution of those agents is not verified by the test suite.
+The diagram shows one typical order of hand-offs, not a guarantee. The Supervisor chooses agents at run time, one per step, and decides again after each one. If a decision names several agents, only the first one runs.
 
 ---
 
