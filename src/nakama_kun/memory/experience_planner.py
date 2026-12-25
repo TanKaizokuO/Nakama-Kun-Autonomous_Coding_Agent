@@ -2,7 +2,17 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from nakama_kun.memory.models import ProvenancedRecord
 from nakama_kun.memory.retriever import ExperienceBundle
+from nakama_kun.security.provenance import wrap_untrusted
+
+
+def _labelled(lines: list[str], record: ProvenancedRecord, record_id: str) -> str:
+    """One record as untrusted data, its source in the label."""
+    source = f"memory:{record.source or 'unknown'} record:{record_id}"
+    if record.task_id:
+        source += f" task:{record.task_id}"
+    return wrap_untrusted("\n".join(lines), source)
 
 
 class MemoryInsights(BaseModel):
@@ -30,10 +40,11 @@ class ExperienceAwarePlanner:
                 goal_clean = s.goal.strip()
                 if goal_clean not in seen:
                     seen.add(goal_clean)
-                    sections.append(f"* Goal: {goal_clean}")
-                    sections.append(f"  Files Changed: {', '.join(s.files_changed) if s.files_changed else '(none)'}")
-                    sections.append(f"  Tools Used: {', '.join(s.tools_used) if s.tools_used else '(none)'}")
-                    sections.append(f"  Outcome: {s.outcome.strip()}")
+                    lines = [f"* Goal: {goal_clean}"]
+                    lines.append(f"  Files Changed: {', '.join(s.files_changed) if s.files_changed else '(none)'}")
+                    lines.append(f"  Tools Used: {', '.join(s.tools_used) if s.tools_used else '(none)'}")
+                    lines.append(f"  Outcome: {s.outcome.strip()}")
+                    sections.append(_labelled(lines, s, s.record_id))
             sections.append("")
 
         # 2. Similar Failures
@@ -44,10 +55,11 @@ class ExperienceAwarePlanner:
                 goal_clean = f.goal.strip()
                 if goal_clean not in seen:
                     seen.add(goal_clean)
-                    sections.append(f"* Goal: {goal_clean}")
-                    sections.append(f"  Failure Type: {f.failure_type}")
-                    sections.append(f"  Root Cause: {f.failure_message.strip()}")
-                    sections.append(f"  Resolution: {f.resolution.strip()}")
+                    lines = [f"* Goal: {goal_clean}"]
+                    lines.append(f"  Failure Type: {f.failure_type}")
+                    lines.append(f"  Root Cause: {f.failure_message.strip()}")
+                    lines.append(f"  Resolution: {f.resolution.strip()}")
+                    sections.append(_labelled(lines, f, f.record_id))
             sections.append("")
 
         # 3. User Preferences
@@ -55,8 +67,8 @@ class ExperienceAwarePlanner:
             sections.append("### User Preferences")
             # Sort by confidence descending
             sorted_prefs = sorted(bundle.user_preferences, key=lambda p: p.confidence, reverse=True)
-            for p in sorted_prefs:
-                sections.append(f"* {p.key}: {p.value} (confidence: {p.confidence:.2f})")
+            lines = [f"* {p.key}: {p.value} (confidence: {p.confidence:.2f})" for p in sorted_prefs]
+            sections.append(wrap_untrusted("\n".join(lines), "memory:user_preferences"))
             sections.append("")
 
         return "\n".join(sections).strip()

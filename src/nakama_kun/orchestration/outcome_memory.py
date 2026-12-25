@@ -19,6 +19,9 @@ from typing import Any
 
 from loguru import logger
 
+from nakama_kun.ai.task_label import current_task_label
+from nakama_kun.memory.models import Provenance
+from nakama_kun.memory.policy import DISK_AND_VALIDATION, DISK_FINGERPRINT
 from nakama_kun.orchestration.evidence import EvidenceSnapshot
 from nakama_kun.orchestration.state import AgentState
 
@@ -44,6 +47,31 @@ def _plan_summary(plan: Any) -> str:
     if text is None and isinstance(plan, dict):
         text = plan.get("goal_summary")
     return str(text or "")[:_MAX_PLAN_CHARS]
+
+
+def untrusted_influence(state: AgentState | dict[str, Any]) -> bool:
+    """Whether content from files, commands or retrieval reached the run.
+
+    False only when the planner recorded that it used none and no tool other than
+    ``write_file`` ran. Anything untracked counts as influenced.
+    """
+    planner_sources = state.get("untrusted_sources")
+    if planner_sources is None or planner_sources or state.get("retrieval_package"):
+        return True
+    return any(r.get("tool") != "write_file" for r in state.get("tool_results") or [])
+
+
+def outcome_provenance(state: AgentState | dict[str, Any], snapshot: EvidenceSnapshot) -> Provenance:
+    """Provenance of a persistable outcome: the observed disk change, plus validation if it passed."""
+    label = current_task_label()
+    latest = snapshot.latest_validation
+    passed = latest is not None and latest.exit_code == 0
+    return Provenance(
+        source="agent_run:outcome",
+        verification=DISK_AND_VALIDATION if passed else DISK_FINGERPRINT,
+        task_id=label.task_id if label else "",
+        untrusted_influence=untrusted_influence(state),
+    )
 
 
 def persist_verified_outcome(
@@ -74,6 +102,7 @@ def persist_verified_outcome(
         files_changed=list(snapshot.changed_paths),
         tools_used=tools,
         outcome=verified_outcome_summary(snapshot),
+        provenance=outcome_provenance(state, snapshot),
     )
     return True
 

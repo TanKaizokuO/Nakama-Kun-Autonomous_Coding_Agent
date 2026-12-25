@@ -17,6 +17,7 @@ from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.task_credential import task_credential_scope
 from nakama_kun.core.constants import APP_VERSION, Colours, NavSignal
 from nakama_kun.modes.base import BaseMode
+from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.ui.console import console
 from nakama_kun.ui.menus import _MENU_STYLE
 
@@ -96,7 +97,7 @@ class AskMode(BaseMode):
                     from nakama_kun.workspace.context import WorkspaceContextBuilder
                     try:
                         workspace_context = WorkspaceContextBuilder().build_summary()
-                        system_prompt = f"{ASK_SYSTEM_PROMPT}\n\n{workspace_context}"
+                        system_prompt = f"{ASK_SYSTEM_PROMPT}\n\n{wrap_untrusted(workspace_context, 'repo:workspace_summary')}"
 
                         # Retrieve matching codebase chunks
                         retriever = get_retriever()

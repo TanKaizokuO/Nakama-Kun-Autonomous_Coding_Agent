@@ -156,6 +156,13 @@ The central repository of data propagated across nodes is defined by `AgentState
 - **Planner Retry Memory**: `retry_memory` maps failures, rejections, and previous attempts to avoid loops.
 - **Routing & Status**: `status` (planning, executing, reviewing, done, failed), `active_agent`, `agent_outputs`, `agent_metrics`, and `reviewer_route` (rejection target routing: `coder` or `planner`).
 
+### Context and memory integrity
+
+Untrusted text is wrapped by `security/provenance.py` at the point where a prompt is built. Long-term memory
+has one write path (`MemoryManager`), guarded by `memory/policy.py`, and recall reads the verified SQLite
+rows that the vector store points to. `memory/trace.py` backs `nakama_kun memory records` and `purge`.
+Details and limits: [SECURITY.md](SECURITY.md#context-and-memory-integrity).
+
 ---
 
 ## 4. Service Layer and Provider Abstraction

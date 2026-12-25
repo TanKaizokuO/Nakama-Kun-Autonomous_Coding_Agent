@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from nakama_kun.config.memory import MemorySettings
 from nakama_kun.memory import get_memory_repository
+from nakama_kun.memory.models import workspace_id_for
 from nakama_kun.memory.noop import NoOpMemoryRepository
+from nakama_kun.memory.sqlite_store import SQLiteMemoryStore
+from nakama_kun.memory.trace import list_records
 
 memory_app = typer.Typer(
     name="memory",
@@ -114,3 +120,54 @@ def clear_command() -> None:
         )
     except Exception as e:
         console.print(f"[bold red]Failed to clear memory: {e}[/bold red]")
+
+
+def _open_store() -> SQLiteMemoryStore:
+    return SQLiteMemoryStore(MemorySettings().memory_db_path)
+
+
+@memory_app.command("records")
+def records_command(
+    task: str | None = typer.Option(None, "--task", help="Only records from this task id."),
+    source: str | None = typer.Option(None, "--source", help="Only records from this source."),
+    workspace: str = typer.Option(".", "--workspace", help="Workspace whose records to list."),
+) -> None:
+    """List stored task outcomes with their provenance. Content is not shown."""
+    entries = list_records(_open_store(), workspace_id_for(workspace), task_id=task, source=source)
+    if not entries:
+        console.print("No matching records.")
+        return
+    for e in entries:
+        # One record per block, so ids are never truncated by terminal width.
+        console.print(e.record_id, markup=False, highlight=False, soft_wrap=True)
+        console.print(
+            f"  kind={e.kind} time={e.timestamp.isoformat()} task={e.task_id or '-'} source={e.source or '-'}\n"
+            f"  verification={e.verification} intact={'yes' if e.verified else 'no'} "
+            f"untrusted_influence={'yes' if e.untrusted_influence else 'no'}\n"
+            f"  sha256={e.content_hash or '-'}",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+
+
+@memory_app.command("purge")
+def purge_command(
+    record_id: str = typer.Argument(..., help="Record id as shown by `memory records`."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation."),
+    workspace: str = typer.Option(".", "--workspace", help="Workspace that owns the record."),
+) -> None:
+    """Delete one record and its vector entry, leaving an audit line without the content."""
+    if not yes and not typer.confirm(f"Permanently delete memory record {record_id}?"):
+        console.print("Aborted.")
+        return
+
+    from nakama_kun.memory.indexer import MemoryIndexer
+    from nakama_kun.memory.trace import purge_record
+
+    store = _open_store()
+    indexer = MemoryIndexer(store, workspace_root=Path(workspace).resolve())
+    if purge_record(store, indexer, workspace_id_for(workspace), record_id) is None:
+        console.print("No such record in this workspace.", markup=False)
+        raise typer.Exit(code=1)
+    console.print(f"Purged {record_id}.", markup=False, highlight=False)

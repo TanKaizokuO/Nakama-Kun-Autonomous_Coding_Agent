@@ -47,6 +47,10 @@ class AgentState(TypedDict):
     # instead of falling back to the process cwd.
     workspace_root: NotRequired[str | None]
 
+    # Kinds of untrusted content the planner put in its prompt (repo, rag, memory).
+    # Absent means untracked, which memory provenance treats as influenced.
+    untrusted_sources: NotRequired[list[str]]
+
     # The structured plan built by the Planner node
     plan: Plan | None
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def workspace_id_for(root: str | Path | None) -> str:
@@ -26,7 +28,48 @@ def record_id(kind: str, workspace_id: str, text: str, timestamp: datetime) -> s
     return f"{kind}_{digest[:32]}"
 
 
-class SuccessfulTask(BaseModel):
+UNVERIFIED = "unverified"
+
+# Not part of the content hash: the hash itself and counters that change after the write.
+_UNHASHED = {"content_hash", "success_frequency", "failure_frequency"}
+
+
+class Provenance(BaseModel):
+    """Where a stored outcome came from and what proved it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str = Field(description="Code path that produced the record, e.g. agent_run:outcome.")
+    verification: str = Field(description="How the outcome was verified; see memory/policy.py.")
+    task_id: str = Field(default="", description="Task that produced it; empty outside a task scope.")
+    untrusted_influence: bool = Field(default=True, description="Whether untrusted content reached the run.")
+
+
+class ProvenancedRecord(BaseModel):
+    """Provenance columns. Defaults describe a row written before they existed: unverified."""
+
+    task_id: str = ""
+    source: str = ""
+    content_hash: str = ""
+    verification: str = UNVERIFIED
+    untrusted_influence: bool = True
+
+    def compute_hash(self) -> str:
+        """SHA-256 over content and provenance. Catches edited rows; it is not a signature."""
+        body = json.dumps(self.model_dump(mode="json", exclude=_UNHASHED), sort_keys=True)
+        return hashlib.sha256(f"{type(self).__name__}|{body}".encode()).hexdigest()
+
+    def sealed(self, provenance: Provenance) -> Self:
+        """A copy carrying *provenance* and the hash of the result."""
+        stamped = self.model_copy(update=provenance.model_dump())
+        return stamped.model_copy(update={"content_hash": stamped.compute_hash()})
+
+    @property
+    def is_verified(self) -> bool:
+        return self.verification != UNVERIFIED and self.content_hash == self.compute_hash()
+
+
+class SuccessfulTask(ProvenancedRecord):
     """Represents a successfully completed task experience."""
 
     goal: str = Field(description="The original user goal.")
@@ -43,7 +86,7 @@ class SuccessfulTask(BaseModel):
         return record_id("success", self.workspace_id, self.goal, self.timestamp)
 
 
-class FailureRecord(BaseModel):
+class FailureRecord(ProvenancedRecord):
     """Represents a task failure or intermediate QA rejection."""
 
     goal: str = Field(description="The user goal when failure occurred.")

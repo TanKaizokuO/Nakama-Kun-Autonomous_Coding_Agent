@@ -210,6 +210,7 @@ async def _run_ask_logic(
             from nakama_kun.ai.services.chat_service import ChatService
             from nakama_kun.ai.task_credential import task_credential_scope
             from nakama_kun.memory import get_memory_repository
+            from nakama_kun.security.provenance import wrap_untrusted
             from nakama_kun.workspace.context import WorkspaceContextBuilder
 
             ai_settings = AISettings()
@@ -231,7 +232,9 @@ async def _run_ask_logic(
                 logger.warning(f"Failed to load Telegram memory: {e}")
 
             try:
-                workspace_context = WorkspaceContextBuilder().build_summary()
+                workspace_context = wrap_untrusted(
+                    WorkspaceContextBuilder().build_summary(), "repo:workspace_summary"
+                )
                 chat_service.system_prompt = (
                     f"{ASK_SYSTEM_PROMPT}\n\n{workspace_context}"
                 )

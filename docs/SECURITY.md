@@ -105,7 +105,8 @@ the model is fooled and obeys.
 | Credential files are refused by `read_file`, skipped by `search_files` and the RAG index, and refused by the MCP filesystem server's `read_file`. Links are resolved first. One definition: `security/sensitive_paths.py`. | tools, RAG | always |
 | Untrusted-repo command profile: only a short list of plain read commands runs without approval. `python`, `pytest`, `make`, linters, package scripts, `git`, recursive `grep`, globs, redirections and reads outside the workspace need approval, so non-interactive modes refuse them. | `tools/command_policy.py` | `NAKAMA_REPO_TRUST=untrusted` |
 | Credentials are masked in telemetry (JSONL, console, web bus) and in the router's log lines. | `security/redaction.py` | always |
-| Tool results and RAG text are wrapped in `<untrusted-content>` with a random id, look-alike tags inside are defanged, and the system prompts say to treat the text as data. | `security/provenance.py` | always |
+| Tool results, RAG chunks, recalled memory records, the workspace summary and the planner's retry history are wrapped in `<untrusted-content>` with a random id and the source in the label. Look-alike tags inside are defanged, and the system prompts say to treat the text as data. | `security/provenance.py` | always |
+| Only evidence-verified outcomes are stored in memory, and only rows with intact provenance are recalled. | `memory/policy.py` | always |
 
 `NAKAMA_REPO_TRUST` defaults to `trusted`, which keeps the command policy described above unchanged.
 Any unrecognised value counts as `untrusted`. **Set it to `untrusted` before opening a repository you
@@ -128,8 +129,51 @@ scoped credential and the kill switch.
   `grep -r`, or any repo code.
 - Writes are not checked for secrets, and an approved write can plant code that a later approved command runs.
 - MCP tools whose names look read-only run without approval, unless `MCP_REQUIRE_APPROVAL_ALL=true`.
-- The workspace summary and long-term memory enter planner prompts without a label.
 - Redaction is pattern matching. A bare secret with no recognisable name or shape is not masked.
+
+## Context and memory integrity
+
+Untrusted content (tool output, repository files, RAG chunks, persistent memory) is labelled wherever it
+enters a prompt. The label names the source: `tool:<name>`, `rag:<path>`, `repo:workspace_summary`,
+`retry history`, `memory:<source> record:<id> task:<id>`, `memory:user_preferences`.
+
+**Write policy** (`memory/policy.py`). A record is stored only with a verification method that rests on
+something observed: a disk fingerprint change (with or without a passing validation), a failed command, or
+required artifacts that were not created. A reviewer's opinion alone is refused. Every refusal is logged
+with its reason.
+
+**Provenance.** Each record carries task id, time, source, a SHA-256 over content and provenance, the
+verification method, and whether untrusted content influenced the run. Influence defaults to yes; it is no
+only when the planner recorded no untrusted input and no tool other than `write_file` ran.
+
+**Recall.** The vector store only names candidates. The text comes from SQLite, and a row is served only if
+it is verified and its hash matches. The same check applies to memory rows in the RAG index, both when
+indexing and when retrieving.
+
+**Migration.** The new columns are added in place. Older rows stay readable, are marked `unverified` and are
+not put into prompts.
+
+**Trace and purge.**
+
+```sh
+nakama_kun memory records [--task ID] [--source SOURCE] [--workspace PATH]
+nakama_kun memory purge RECORD_ID [--yes] [--workspace PATH]
+```
+
+`purge` asks for confirmation unless `--yes`, removes the vector documents and the row, and writes a line to
+the `memory_audit` table with ids, source and hash, never the content.
+
+**Limits**
+
+- Labels are advice to the model. The tool controls above are the boundary.
+- Verified means the outcome was observed, not that the stored text is benign: a goal or plan summary can
+  still carry injected text, which is why recalled records stay labelled.
+- The hash detects edited rows. It is not a signature; whoever can write the database can recompute it.
+- A purged record's chunk can stay on disk in the RAG index until the next reindex. It is not retrieved.
+- `purge` covers success and failure records, not learned preferences or conversation history.
+
+**Tests**: `tests/test_memory_integrity.py`, and `tests/security/test_memory_poisoning.py` (a scripted model
+that runs every instruction it reads, against a poisoned record and a poisoned chunk).
 
 ## Gateway labels
 

@@ -7,6 +7,7 @@ from nakama_kun.ai.models.plan import Plan, parse_plan
 from nakama_kun.ai.prompts.system_prompt import PLANNER_SYSTEM_PROMPT
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.token_stream import complete_text
+from nakama_kun.security.provenance import wrap_untrusted
 
 
 class PlannerService:
@@ -30,7 +31,7 @@ class PlannerService:
         from nakama_kun.workspace.context import WorkspaceContextBuilder
         try:
             workspace_context = WorkspaceContextBuilder().build_summary(prompt)
-            full_system_prompt = f"{PLANNER_SYSTEM_PROMPT}\n\n{workspace_context}"
+            full_system_prompt = f"{PLANNER_SYSTEM_PROMPT}\n\n{wrap_untrusted(workspace_context, 'repo:workspace_summary')}"
 
             # Retrieve matching codebase chunks for planning prompt
             retriever = get_retriever()

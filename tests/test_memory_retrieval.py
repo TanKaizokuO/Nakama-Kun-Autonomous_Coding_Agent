@@ -7,9 +7,19 @@ import pytest
 
 from nakama_kun.memory.indexer import MemoryIndexer
 from nakama_kun.memory.manager import MemoryManager
-from nakama_kun.memory.models import SuccessfulTask
+from nakama_kun.memory.models import Provenance, SuccessfulTask
+from nakama_kun.memory.policy import DISK_FINGERPRINT
 from nakama_kun.memory.retriever import ExperienceRetriever
 from nakama_kun.memory.sqlite_store import SQLiteMemoryStore
+
+PROVENANCE = Provenance(source="test", verification=DISK_FINGERPRINT)
+
+
+def _remember(store: SQLiteMemoryStore, indexer: MemoryIndexer, task: SuccessfulTask) -> None:
+    """Store a verified record in SQLite and the vector store, as a real write does."""
+    record = task.model_copy(update={"workspace_id": indexer.workspace_id}).sealed(PROVENANCE)
+    store.save_success(record)
+    indexer.index_success(record)
 
 
 @pytest.fixture
@@ -64,8 +74,8 @@ def test_indexing_and_similarity_retrieval(
         outcome="Django view is complete.",
         timestamp=now,
     )
-    indexer.index_success(task1)
-    indexer.index_success(task2)
+    _remember(store, indexer, task1)
+    _remember(store, indexer, task2)
 
     # 2. Query successes
     results = retriever.search_successes("ruff linter configure", limit=5)
@@ -79,6 +89,7 @@ def test_indexing_and_similarity_retrieval(
 
 
 def test_unrelated_goals_retrieval(
+    store: SQLiteMemoryStore,
     indexer: MemoryIndexer,
     retriever: ExperienceRetriever,
 ) -> None:
@@ -90,7 +101,7 @@ def test_unrelated_goals_retrieval(
         outcome="Ruff setup complete.",
         timestamp=datetime.now(UTC),
     )
-    indexer.index_success(task)
+    _remember(store, indexer, task)
 
     # Search with a completely unrelated query
     retriever.search_successes("React button component", limit=5)
@@ -130,10 +141,8 @@ def test_ranking_quality(
         timestamp=now - timedelta(days=30),
     )
 
-    store.save_success(task_newer)
-    store.save_success(task_older)
-    indexer.index_success(task_newer)
-    indexer.index_success(task_older)
+    _remember(store, indexer, task_newer)
+    _remember(store, indexer, task_older)
 
     results = retriever.search_successes("Deploy flask application", limit=5)
     assert len(results) >= 2
@@ -162,6 +171,7 @@ def test_caching_and_invalidation(
         files_changed=[],
         tools_used=[],
         outcome="API is complete",
+        provenance=PROVENANCE,
     )
 
     # Retrieve again: should not be the cached empty bundle
@@ -185,7 +195,7 @@ def test_retrieval_across_sessions(
         outcome="Verified",
         timestamp=now,
     )
-    indexer.index_success(task)
+    _remember(store, indexer, task)
 
     # Instantiate a completely new retriever in a new "session"
     retriever2 = ExperienceRetriever(store, workspace_root=temp_workspace)

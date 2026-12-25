@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 
 from nakama_kun.memory.models import (
     FailureRecord,
@@ -11,6 +11,52 @@ from nakama_kun.memory.models import (
     UserPreference,
     record_id,
 )
+
+# Added in order after the original columns. The defaults make every older row "unverified".
+_PROVENANCE_COLUMNS = (
+    ("task_id", "TEXT NOT NULL DEFAULT ''"),
+    ("source", "TEXT NOT NULL DEFAULT ''"),
+    ("content_hash", "TEXT NOT NULL DEFAULT ''"),
+    ("verification", "TEXT NOT NULL DEFAULT 'unverified'"),
+    ("untrusted_influence", "INTEGER NOT NULL DEFAULT 1"),
+)
+_PROVENANCE_NAMES = ", ".join(name for name, _ in _PROVENANCE_COLUMNS)
+_RECORD_MODELS: dict[str, type[SuccessfulTask] | type[FailureRecord]] = {
+    "successful_tasks": SuccessfulTask,
+    "failure_records": FailureRecord,
+}
+_JSON_COLUMNS = ("files_changed", "tools_used", "attempted_actions")
+
+
+def verified_row_ids(conn: sqlite3.Connection, table: str) -> set[int]:
+    """Row ids of *table* whose provenance checks out. Never migrates; an old schema yields none."""
+    model = _RECORD_MODELS[table]
+    cursor = conn.execute(f"SELECT * FROM {table}")  # noqa: S608 - fixed table names
+    names = [column[0] for column in cursor.description]
+    verified: set[int] = set()
+    for values in cursor.fetchall():
+        row = dict(zip(names, values, strict=True))
+        row_id = row.pop("id")
+        try:
+            for column in _JSON_COLUMNS:
+                if column in row:
+                    row[column] = json.loads(row[column])
+            row["timestamp"] = datetime.fromisoformat(row["timestamp"])
+            if model.model_validate(row).is_verified:
+                verified.add(row_id)
+        except (ValueError, TypeError):
+            continue
+    return verified
+
+
+def _provenance_values(record: SuccessfulTask | FailureRecord) -> tuple[str, str, str, str, int]:
+    return (
+        record.task_id,
+        record.source,
+        record.content_hash,
+        record.verification,
+        int(record.untrusted_influence),
+    )
 
 
 class MemoryStore:
@@ -130,6 +176,28 @@ class SQLiteMemoryStore(MemoryStore):
                 with contextlib.suppress(sqlite3.OperationalError):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '';")
 
+            # Forward-only: add the provenance columns that are missing, never rewrite rows.
+            for table in ("successful_tasks", "failure_records"):
+                present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table});")}
+                for name, declaration in _PROVENANCE_COLUMNS:
+                    if name not in present:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration};")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS memory_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    content_hash TEXT NOT NULL
+                )
+                """
+            )
+
             conn.commit()
 
     # --- Success Tasks persistence ---
@@ -142,8 +210,8 @@ class SQLiteMemoryStore(MemoryStore):
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO successful_tasks (goal, plan_summary, files_changed, tools_used, outcome, timestamp, success_frequency, workspace_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO successful_tasks (goal, plan_summary, files_changed, tools_used, outcome, timestamp, success_frequency, workspace_id, task_id, source, content_hash, verification, untrusted_influence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task.goal,
@@ -154,13 +222,14 @@ class SQLiteMemoryStore(MemoryStore):
                     timestamp_str,
                     task.success_frequency,
                     task.workspace_id,
+                    *_provenance_values(task),
                 ),
             )
             conn.commit()
 
     def get_successes(self, workspace_id: str | None = None) -> list[SuccessfulTask]:
         query = (
-            "SELECT goal, plan_summary, files_changed, tools_used, outcome, timestamp, success_frequency, workspace_id "
+            f"SELECT goal, plan_summary, files_changed, tools_used, outcome, timestamp, success_frequency, workspace_id, {_PROVENANCE_NAMES} "
             "FROM successful_tasks"
         )
         params: tuple[str, ...] = ()
@@ -183,6 +252,11 @@ class SQLiteMemoryStore(MemoryStore):
                     timestamp=datetime.fromisoformat(r["timestamp"]),
                     success_frequency=freq,
                     workspace_id=r["workspace_id"],
+                    task_id=r["task_id"],
+                    source=r["source"],
+                    content_hash=r["content_hash"],
+                    verification=r["verification"],
+                    untrusted_influence=bool(r["untrusted_influence"]),
                 )
             )
         return successes
@@ -230,8 +304,8 @@ class SQLiteMemoryStore(MemoryStore):
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO failure_records (goal, attempted_actions, failure_type, failure_message, resolution, timestamp, failure_frequency, workspace_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO failure_records (goal, attempted_actions, failure_type, failure_message, resolution, timestamp, failure_frequency, workspace_id, task_id, source, content_hash, verification, untrusted_influence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     failure.goal,
@@ -242,13 +316,14 @@ class SQLiteMemoryStore(MemoryStore):
                     timestamp_str,
                     failure.failure_frequency,
                     failure.workspace_id,
+                    *_provenance_values(failure),
                 ),
             )
             conn.commit()
 
     def get_failures(self, workspace_id: str | None = None) -> list[FailureRecord]:
         query = (
-            "SELECT goal, attempted_actions, failure_type, failure_message, resolution, timestamp, failure_frequency, workspace_id "
+            f"SELECT goal, attempted_actions, failure_type, failure_message, resolution, timestamp, failure_frequency, workspace_id, {_PROVENANCE_NAMES} "
             "FROM failure_records"
         )
         params: tuple[str, ...] = ()
@@ -271,6 +346,11 @@ class SQLiteMemoryStore(MemoryStore):
                     timestamp=datetime.fromisoformat(r["timestamp"]),
                     failure_frequency=freq,
                     workspace_id=r["workspace_id"],
+                    task_id=r["task_id"],
+                    source=r["source"],
+                    content_hash=r["content_hash"],
+                    verification=r["verification"],
+                    untrusted_influence=bool(r["untrusted_influence"]),
                 )
             )
         return failures
@@ -284,6 +364,39 @@ class SQLiteMemoryStore(MemoryStore):
         with self._connect() as conn:
             conn.execute(sql, params)
             conn.commit()
+
+    # --- Audit ---
+
+    def add_audit(
+        self,
+        *,
+        action: str,
+        workspace_id: str,
+        kind: str,
+        record_id: str,
+        task_id: str,
+        source: str,
+        content_hash: str,
+    ) -> None:
+        """Record that something was done to a record, without its content."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO memory_audit (timestamp, action, workspace_id, kind, record_id, task_id, source, content_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (datetime.now(UTC).isoformat(), action, workspace_id, kind, record_id, task_id, source, content_hash),
+            )
+            conn.commit()
+
+    def get_audit(self, workspace_id: str) -> list[dict[str, str]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT timestamp, action, kind, record_id, task_id, source, content_hash "
+                "FROM memory_audit WHERE workspace_id = ? ORDER BY id",
+                (workspace_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     # --- User Preferences persistence ---
 

@@ -10,11 +10,13 @@ from loguru import logger
 from nakama_kun.config.memory import MemorySettings
 from nakama_kun.memory.models import (
     FailureRecord,
+    Provenance,
     SuccessfulTask,
     UserPreference,
     retention_cutoff,
     workspace_id_for,
 )
+from nakama_kun.memory.policy import refusal_reason
 from nakama_kun.memory.sqlite_store import MemoryStore
 
 
@@ -96,12 +98,18 @@ class MemoryManager:
         files_changed: list[str],
         tools_used: list[str],
         outcome: str,
-    ) -> None:
-        """Saves a verified task outcome for this workspace, after checking for duplicates.
+        provenance: Provenance | None = None,
+    ) -> bool:
+        """Store a verified task outcome for this workspace, unless the write policy refuses it.
 
-        Callers must only pass outcomes that evidence verified. A repeat of an
-        identical outcome bumps its frequency instead of adding a second row.
+        Returns False when refused (see memory/policy.py). A repeat of an
+        identical verified outcome bumps its frequency instead of adding a second row.
         """
+        reason = refusal_reason(provenance)
+        if reason is not None or provenance is None:
+            logger.warning(f"MemoryManager: Refused to store a successful task: {reason}.")
+            return False
+
         task = SuccessfulTask(
             goal=goal,
             plan_summary=plan_summary,
@@ -110,15 +118,15 @@ class MemoryManager:
             outcome=outcome,
             timestamp=datetime.now(UTC),
             workspace_id=self.workspace_id,
-        )
+        ).sealed(provenance)
 
         # Deduplicate within this workspace: matching goal + outcome already exists
         try:
             for s in self.store.get_successes(self.workspace_id):
-                if s.goal == task.goal and s.outcome == task.outcome:
+                if s.is_verified and s.goal == task.goal and s.outcome == task.outcome:
                     logger.info("MemoryManager: Duplicate successful task detected. Skipping save.")
                     self.feedback_service.record_success_usage(goal)
-                    return
+                    return True
         except Exception as e:
             logger.warning(f"MemoryManager: Error checking for duplicate successes: {e}")
 
@@ -142,6 +150,7 @@ class MemoryManager:
 
         # Learn preferences from this successful run
         self.learn_preferences(goal)
+        return True
 
     def save_failure_record(
         self,
@@ -150,8 +159,14 @@ class MemoryManager:
         failure_type: str,
         failure_message: str,
         resolution: str,
-    ) -> None:
-        """Saves a task failure or rejection experience after checking for duplicates."""
+        provenance: Provenance | None = None,
+    ) -> bool:
+        """Store a verified failure, unless the write policy refuses it. Returns False when refused."""
+        reason = refusal_reason(provenance)
+        if reason is not None or provenance is None:
+            logger.warning(f"MemoryManager: Refused to store a failure record: {reason}.")
+            return False
+
         failure = FailureRecord(
             goal=goal,
             attempted_actions=attempted_actions,
@@ -160,14 +175,14 @@ class MemoryManager:
             resolution=resolution,
             timestamp=datetime.now(UTC),
             workspace_id=self.workspace_id,
-        )
+        ).sealed(provenance)
 
         # Deduplicate within this workspace: matching goal + failure_message already exists
         try:
             for f in self.store.get_failures(self.workspace_id):
-                if f.goal == failure.goal and f.failure_message == failure.failure_message:
+                if f.is_verified and f.goal == failure.goal and f.failure_message == failure.failure_message:
                     logger.info("MemoryManager: Duplicate failure record detected. Skipping save.")
-                    return
+                    return True
         except Exception as e:
             logger.warning(f"MemoryManager: Error checking for duplicate failures: {e}")
 
@@ -188,6 +203,7 @@ class MemoryManager:
             self.apply_retention()
         except Exception as e:
             logger.error(f"MemoryManager: Failed to save failure record: {e}")
+        return True
 
     def learn_preferences(self, goal: str) -> None:
         """Extracts and merges user preferences from the user goal and workspace dependencies."""

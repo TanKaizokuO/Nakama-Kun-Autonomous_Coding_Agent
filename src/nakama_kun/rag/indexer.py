@@ -137,10 +137,17 @@ def fetch_memory_sources(db_path: Path) -> list[dict[str, Any]]:
         except Exception as e:
             logger.warning(f"Error fetching project_summaries: {e}")
 
+        from nakama_kun.memory.sqlite_store import (
+            verified_row_ids,  # local: memory imports rag
+        )
+
         # 2. Failure records -> retry_memory and verification_report
         try:
+            verified = verified_row_ids(conn, "failure_records")
             cursor = conn.execute("SELECT id, goal, attempted_actions, failure_type, failure_message, resolution, timestamp, failure_frequency FROM failure_records")
             for row in cursor.fetchall():
+                if row["id"] not in verified:
+                    continue
                 # Retry memory content
                 retry_content = (
                     f"Goal: {row['goal']}\n"
@@ -177,8 +184,11 @@ def fetch_memory_sources(db_path: Path) -> list[dict[str, Any]]:
 
         # 3. Successful tasks -> evidence_store
         try:
+            verified = verified_row_ids(conn, "successful_tasks")
             cursor = conn.execute("SELECT id, goal, plan_summary, files_changed, tools_used, outcome, timestamp, success_frequency FROM successful_tasks")
             for row in cursor.fetchall():
+                if row["id"] not in verified:
+                    continue
                 evidence_content = (
                     f"Goal: {row['goal']}\n"
                     f"Plan Summary: {row['plan_summary']}\n"

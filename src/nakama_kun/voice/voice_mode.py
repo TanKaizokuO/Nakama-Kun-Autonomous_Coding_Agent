@@ -21,6 +21,7 @@ from nakama_kun.modes.agent_mode import AgentMode
 from nakama_kun.modes.ask_mode import AskMode
 from nakama_kun.modes.base import BaseMode
 from nakama_kun.modes.plan_mode import PlanMode
+from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.ui.console import console
 from nakama_kun.ui.menus import _MENU_STYLE
 from nakama_kun.voice.elevenlabs_tts import ElevenLabsTTS
@@ -156,7 +157,7 @@ class VoiceMode(BaseMode):
                     from nakama_kun.workspace.context import WorkspaceContextBuilder
                     try:
                         workspace_context = WorkspaceContextBuilder().build_summary()
-                        system_prompt = f"{ASK_SYSTEM_PROMPT}\n\n{workspace_context}"
+                        system_prompt = f"{ASK_SYSTEM_PROMPT}\n\n{wrap_untrusted(workspace_context, 'repo:workspace_summary')}"
 
                         retriever = get_retriever()
                         if retriever is not None:

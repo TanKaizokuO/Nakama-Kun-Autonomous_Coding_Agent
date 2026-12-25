@@ -29,6 +29,7 @@ from nakama_kun.mcp.manager import MCPManager
 from nakama_kun.orchestration.budget import BudgetStop, TaskBudget, task_budget_scope
 from nakama_kun.orchestration.nodes import RESEARCH_THRESHOLD
 from nakama_kun.orchestration.workflow import build_agent_graph
+from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools.safety import assert_within_workspace, is_within_workspace
 from nakama_kun.web.auth import (
     SESSION_COOKIE,
@@ -371,7 +372,7 @@ async def run_web_ask_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
             # Build workspace & RAG context
             try:
                 workspace_context = WorkspaceContextBuilder().build_summary()
-                system_prompt = f"{ASK_SYSTEM_PROMPT}\n\n{workspace_context}"
+                system_prompt = f"{ASK_SYSTEM_PROMPT}\n\n{wrap_untrusted(workspace_context, 'repo:workspace_summary')}"
                 retriever = get_retriever(ctx.workspace_root)
                 if retriever is not None:
                     rag_context = retriever.retrieve_formatted_context(text)
