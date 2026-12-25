@@ -31,6 +31,8 @@ dependencies = [
 [project.scripts]
 nakama_kun = "nakama_kun.main:main"
 nakama-tools = "nakama_kun.tool_server.__main__:main"
+nakama-credential-issuer = "nakama_kun.credential_issuer.__main__:main"
+nakama-approver = "nakama_kun.telegram.approver:main"
 
 [build-system]
 requires = ["hatchling"]

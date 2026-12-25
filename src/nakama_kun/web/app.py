@@ -21,8 +21,12 @@ from loguru import logger
 from pydantic import BaseModel
 
 from nakama_kun.ai.models.message import Message
+from nakama_kun.ai.services.chat_service import ChatService
+from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.task_credential import task_credential_scope
 from nakama_kun.ai.token_stream import token_sink
 from nakama_kun.mcp.manager import MCPManager
+from nakama_kun.orchestration.budget import BudgetStop, TaskBudget, task_budget_scope
 from nakama_kun.orchestration.nodes import RESEARCH_THRESHOLD
 from nakama_kun.orchestration.workflow import build_agent_graph
 from nakama_kun.tools.safety import assert_within_workspace, is_within_workspace
@@ -378,9 +382,10 @@ async def run_web_ask_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
                 ctx.chat_service.system_prompt = ASK_SYSTEM_PROMPT
 
             response_content = ""
-            async for token in ctx.chat_service.chat_stream(text):
-                response_content += token
-                await websocket.send_json({"type": "token", "content": token})
+            async with task_credential_scope(ctx.chat_service.provider):
+                async for token in ctx.chat_service.chat_stream(text):
+                    response_content += token
+                    await websocket.send_json({"type": "token", "content": token})
 
             # Save to database
             if conv_id:
@@ -417,8 +422,9 @@ async def run_web_plan_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
                 await websocket.send_json({"type": "token", "content": token})
 
             await websocket.send_json({"type": "agent_node", "node": "planning", "status": "running"})
-            with token_sink(send_token):
-                plan, raw_text = await ctx.planner_service.plan(text)
+            async with task_credential_scope(ctx.chat_service.provider):
+                with token_sink(send_token):
+                    plan, raw_text = await ctx.planner_service.plan(text)
             
             # Save to database
             if conv_id:
@@ -474,6 +480,9 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
     sink_scope.enter_context(token_sink(send_token))
 
     mcp_manager = MCPManager(workspace_root=ctx.workspace_root, approval_provider=ctx.approval_provider)
+    # The budget wraps the provider of its chat service, so concurrent runs need their own.
+    chat_service = ChatService(ctx.provider)
+    budget = TaskBudget.from_env()
     
     try:
         with request_context(text, session_id=f"web_agent_{task_id}", workflow="agent_execution", task_id=task_id):
@@ -486,8 +495,8 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
 
             # Build graph
             graph = build_agent_graph(
-                chat_service=ctx.chat_service,
-                planner_service=ctx.planner_service,
+                chat_service=chat_service,
+                planner_service=PlannerService(chat_service),
                 tool_registry=ctx.tool_registry,
                 tool_router=ctx.tool_router,
                 workspace_root=str(Path(ctx.workspace_root).resolve()),
@@ -538,31 +547,34 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
                     "delegation_history": [],
                     "failure_rates": {},
                 },
+                "task_budget": budget,
             }
 
             # Keep socket posted on each step of the LangGraph execution
             last_node = None
             final_answer: str | None = None
-            async for update in graph.astream(initial_state, config=config, stream_mode="updates"):
-                # Format update: e.g. {"node_name": state_changes}
-                node_name = list(update.keys())[0]
-                node_data = list(update.values())[0]
+            async with task_credential_scope(ctx.provider, ctx.tool_registry.all_schemas()):
+                with task_budget_scope(budget, chat_service):
+                    async for update in graph.astream(initial_state, config=config, stream_mode="updates"):
+                        # Format update: e.g. {"node_name": state_changes}
+                        node_name = list(update.keys())[0]
+                        node_data = list(update.values())[0]
                 
-                if last_node and last_node != node_name:
-                    await websocket.send_json({"type": "agent_node", "node": last_node, "status": "completed"})
+                        if last_node and last_node != node_name:
+                            await websocket.send_json({"type": "agent_node", "node": last_node, "status": "completed"})
                     
-                last_node = node_name
-                await websocket.send_json({"type": "agent_node", "node": node_name, "status": "running"})
-                if node_data.get("final_response"):
-                    final_answer = node_data["final_response"]
+                        last_node = node_name
+                        await websocket.send_json({"type": "agent_node", "node": node_name, "status": "running"})
+                        if node_data.get("final_response"):
+                            final_answer = node_data["final_response"]
                 
-                # Send latest logs or tool call results
-                if "tool_results" in node_data and node_data["tool_results"]:
-                    latest_tool = node_data["tool_results"][-1]
-                    await websocket.send_json({
-                        "type": "agent_log",
-                        "log": f"🔧 Executed tool: {latest_tool.get('tool')} | Success: {latest_tool.get('success')}"
-                    })
+                        # Send latest logs or tool call results
+                        if "tool_results" in node_data and node_data["tool_results"]:
+                            latest_tool = node_data["tool_results"][-1]
+                            await websocket.send_json({
+                                "type": "agent_log",
+                                "log": f"🔧 Executed tool: {latest_tool.get('tool')} | Success: {latest_tool.get('success')}"
+                            })
 
             # Completed graph loop
             if last_node:
@@ -575,6 +587,11 @@ async def run_web_agent_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
 
             await websocket.send_json({"type": "done", "final_response": final_answer})
 
+    except BudgetStop as stop:
+        # Terminal: a spent budget, or a gateway that refuses this task.
+        with contextlib.suppress(Exception):
+            ctx.memory_repo.save_task_metadata(task_id, text, stop.outcome)
+        await websocket.send_json({"type": "error", "message": budget.stop_report()})
     except Exception as e:
         with contextlib.suppress(Exception):
             ctx.memory_repo.save_task_metadata(task_id, text, "failed")

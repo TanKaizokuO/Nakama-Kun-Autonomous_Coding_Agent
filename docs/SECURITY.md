@@ -139,11 +139,12 @@ tie its events and alerts to that task. No other provider receives them.
 | Header | Value |
 | :--- | :--- |
 | `x-agentledger-session` | The task's UUID. For agent runs from the CLI, Telegram and the web app it is the id in the task history. A Telegram chat id is never sent. |
-| `x-agentledger-user` | First 32 hex digits of an HMAC-SHA256 of the user, keyed with `AGENTLEDGER_CREDENTIAL`: the Telegram user id, or one fixed value for the CLI and the web app. |
+| `x-agentledger-user` | First 32 hex digits of an HMAC-SHA256 of the user, keyed with `NAKAMA_USER_LABEL_KEY`, or with `AGENTLEDGER_CREDENTIAL` when that is unset: the Telegram user id, or one fixed value for the CLI and the web app. |
 
 - The gateway stores labels unmasked. Whoever reads its events cannot turn the hash back into a user id
-  without the credential; whoever holds the credential can test guesses.
-- A new credential gives every user a new hash, so counts do not carry over a rotation.
+  without the key; whoever holds the key can test guesses.
+- A new key gives every user a new hash. Without `NAKAMA_USER_LABEL_KEY` that happens with every new
+  credential, so counts do not carry over a rotation.
 - Labels are not proof of identity: a compromised Nakama can send any value. The gateway only uses them to
   add ways to be caught.
 
@@ -156,7 +157,8 @@ agent reaches them only through the AgentLedger gateway. Settings: [CONFIGURATIO
   HTTP error or an answer in another format is a failed call, and a failed call is not sent again by the client.
 - **Denial.** A call the gateway denies fails with `TOOL_DENIED`. The same call in the same task is then answered
   by the router without being sent. A refusal of the agent itself, such as the kill switch, ends the task.
-- **Credential.** It is sent only to the configured URL. Redirects are not followed and proxy variables are ignored.
+- **Credential.** With a credential issuer, a tool call uses the tool credential of its task
+  (`NAKAMA_ISSUER_MCP=true`) and never the static one. It is sent only to the configured URL. Redirects are not followed and proxy variables are ignored.
 - **The server keeps the checks above**: workspace confinement, the `.git` guard, the secret-file rules and the
   command policy. `NAKAMA_TOOLS_APPROVALS=gateway` accepts commands that need approval; a command the policy denies
   is refused in both modes. File writes inside the workspace run without a further prompt.
@@ -180,6 +182,62 @@ What this does not cover:
   scan, the RAG index, the web app's file views and the memory snapshot still read the agent's own directory.
 - Commands run as the same OS user as the tool server, so they can read what it can read, including both
   token files if they are ordinary files. They can also open connections to the server's port.
+
+## Task credentials
+
+With `NAKAMA_CREDENTIAL_ISSUER_URL` set, every task gets its own gateway credential
+([settings](CONFIGURATION.md#g-task-credentials-from-an-issuer-credentialissuersettings)). Without it, the static
+`AGENTLEDGER_CREDENTIAL` is used as before.
+
+- **The issuer is a separate service** (`python -m nakama_kun.credential_issuer`). It holds the management key; the
+  agent holds only a token for the issuer. This separation is real only if the two run as different users or in
+  different containers. A supervisor that starts the agent was not chosen: the web app and the bot run many tasks in
+  one process.
+- **Scope**: one provider, the configured model, and the tools registered when the task starts. The issuer's own
+  lists are the ceiling, and it accepts no wildcard, lifetime or unhashed user from the agent.
+- **Lifetime**: revoked when the task ends, also after an error or a budget stop. The agent sends heartbeats; after a
+  crash they stop and the issuer revokes the credential. If the issuer is down too, the time to live ends it.
+- **Failure**: no issuer, no task. A credential that expires or is revoked ends the task; no new one is fetched and
+  nothing is retried. A model call outside a task is refused.
+- **Isolation**: the credential is a context variable and is sent per request, so concurrent tasks that share a
+  client do not share a credential.
+- **Attribution**: the gateway has no user field on a credential. The issuer's ledger ties each credential id to the
+  task id and the hashed user. It never contains a credential.
+
+**Known gaps**
+
+- A compromised agent can ask the issuer for more credentials, within its policy and lease limit, and can name any
+  user hash and task id. The kill switch of the gateway stops all of them.
+- The gateway refuses MCP to a credential that is scoped to models. MCP therefore needs the second credential from
+  `NAKAMA_ISSUER_MCP=true`.
+- `ask` and `plan` turns get a credential without tools.
+- MCP servers with `"gateway": true` connect before the task has its credential. With an issuer they are refused and
+  their tools are missing. The remote core tools connect inside the task and are not affected.
+
+## Approval of held tool calls
+
+A gateway policy can hold a tool call until somebody decides. `python -m nakama_kun.telegram.approver` shows these
+calls in Telegram. It is not part of the agent: it has its own bot, its own operator key and its own process. The
+approvals of file changes in the agent's bot are separate from it.
+
+- **Fail closed**: only an approval confirmed by the gateway releases a call. Without a decision the gateway denies
+  the call when its time is over. The bot never repeats a decision by itself; after an error it reports the state.
+- **Who**: the chat and the person must both be on the allow-lists.
+- **What was shown is what is decided**: before a decision the bot reads the call again and compares a SHA-256 over
+  agent, tool, resource, policy, arguments and hidden parts. If anything differs, nothing is sent.
+- **Display**: plain text without link previews. Control, zero-width and bidirectional characters are escaped. A call
+  that does not fit is sent in full as a file first; without the file there are no buttons.
+- **Hidden parts**: the gateway masks secrets and cuts long names. Such a call is marked, and its button says that
+  hidden parts are approved.
+- **Record**: the gateway verifies only the operator key. The bot sends `telegram:<user id>` as the approver, which the
+  gateway stores as an unverified claim. The bot also writes the Telegram user id to
+  `NAKAMA_APPROVER_AUDIT_FILE` before it sends a decision. If that fails, an approval is not sent; a rejection is.
+
+**Known gaps**
+
+- Arguments of held calls, masked by the gateway, are sent to Telegram.
+- After a restart, open calls are shown again; the buttons of the old messages no longer work.
+- Whoever controls an allow-listed Telegram account can approve calls.
 
 ## Execution lifecycle
 
@@ -227,5 +285,8 @@ best-effort pattern matching; do not put credentials in commands.
   case variants, symlinks and the no-approval-prompt check.
 - `tests/test_tool_server.py`, `tests/test_remote_tools.py`, `tests/test_mcp_url_servers.py`: workspace escapes,
   approval modes, secrets, denial, kill, redirects and an unreachable server, with the gateway faked.
+- `tests/test_task_credentials.py`, `tests/test_credential_issuer.py`: isolation of concurrent tasks, no task
+  without an issuer, no retry after a revocation, and the issuer's policy, leases and restart.
+- `tests/security/test_gateway_approvals.py`: display, allow-lists, binding to what was shown, races and errors.
 - `tests/test_tools.py`, `tests/test_retrieval_safety.py`: result shape and the retrieval
   guard working together with the policy.

@@ -32,6 +32,10 @@ class AISettings(BaseSettings):
     agentledger_credential: SecretStr | None = Field(
         default=None, validation_alias="AGENTLEDGER_CREDENTIAL"
     )
+    # Keys the hash of the user label, so it stays the same across credentials.
+    user_label_key: SecretStr | None = Field(
+        default=None, validation_alias="NAKAMA_USER_LABEL_KEY"
+    )
     hf_token: str | None = Field(default=None, validation_alias="HF_TOKEN")
     # Overrides the capability table, mainly for local models.
     llm_supports_tools: bool | None = Field(

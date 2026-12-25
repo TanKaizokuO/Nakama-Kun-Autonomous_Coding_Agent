@@ -14,6 +14,7 @@ from rich.text import Text
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.task_credential import task_credential_scope
 from nakama_kun.config.voice import VoiceSettings
 from nakama_kun.core.constants import APP_VERSION, NavSignal
 from nakama_kun.modes.agent_mode import AgentMode
@@ -169,11 +170,12 @@ class VoiceMode(BaseMode):
 
                     console.print("\n[bold magenta]nakama_kun:[/bold magenta]")
                     response_text = ""
-                    with Live(Markdown(""), auto_refresh=False) as live:
-                        async for token in self._chat_service.chat_stream(user_msg):
-                            response_text += token
-                            live.update(Markdown(response_text))
-                            live.refresh()
+                    async with task_credential_scope(self._chat_service.provider):
+                        with Live(Markdown(""), auto_refresh=False) as live:
+                            async for token in self._chat_service.chat_stream(user_msg):
+                                response_text += token
+                                live.update(Markdown(response_text))
+                                live.refresh()
                     console.print()
 
                     await self._speak_text(response_text)
@@ -181,7 +183,8 @@ class VoiceMode(BaseMode):
                 elif target == "plan":
                     console.print("\n[bold yellow]nakama_kun Planner:[/bold yellow]")
                     console.print("[italic dim]Planning...[/italic dim]")
-                    plan, raw_text = await self._planner_service.plan(user_msg)
+                    async with task_credential_scope(self._chat_service.provider):
+                        plan, raw_text = await self._planner_service.plan(user_msg)
 
                     if plan is not None:
                         self._plan_mode._render_plan(plan)

@@ -252,9 +252,20 @@ class AgentMode(BaseMode):
         """Execute the task via LangGraph astream and render a live TUI dashboard."""
         import uuid
 
+        from nakama_kun.ai.task_credential import task_credential_scope
+        from nakama_kun.ai.task_label import task_label
+
+        task_id = str(uuid.uuid4())
+        with task_label(task_id):
+            async with task_credential_scope(
+                self._chat_service.provider, self._registry.all_schemas()
+            ):
+                return await self._run_task(task_id, user_task, history)
+
+    async def _run_task(self, task_id: str, user_task: str, history: list[Message]) -> str:
+        """The labelled body of ``_agent_loop``; its task credential is already active."""
         from loguru import logger
 
-        from nakama_kun.ai.task_label import task_label
         from nakama_kun.memory import get_memory_repository
         from nakama_kun.orchestration.runner import (
             build_initial_state,
@@ -268,14 +279,11 @@ class AgentMode(BaseMode):
             session_id_ctx,
         )
 
-        task_id = str(uuid.uuid4())
         repo = get_memory_repository()
 
         req_id = task_id[:6]
         token_req = request_id_ctx.set(req_id)
         token_sess = session_id_ctx.set(task_id)
-        label_scope = contextlib.ExitStack()
-        label_scope.enter_context(task_label(task_id))
         start_time_val = time.time()
         token_start = request_start_time_ctx.set(start_time_val)
 
@@ -814,7 +822,6 @@ class AgentMode(BaseMode):
             
             request_id_ctx.reset(token_req)
             session_id_ctx.reset(token_sess)
-            label_scope.close()
             request_start_time_ctx.reset(token_start)
 
             stop_clock.set()

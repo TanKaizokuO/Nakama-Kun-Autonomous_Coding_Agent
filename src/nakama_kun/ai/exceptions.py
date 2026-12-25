@@ -19,6 +19,12 @@ class APIKeyNotFoundError(ConfigurationError):
     pass
 
 
+class CredentialIssuerError(AIError):
+    """Raised when a task gets no gateway credential, so it must not start."""
+
+    pass
+
+
 class GatewayRefusedError(AIError):
     """Raised when the gateway will refuse this agent until an operator acts.
 

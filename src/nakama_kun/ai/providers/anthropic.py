@@ -170,11 +170,10 @@ class AnthropicProvider(LLMProvider):
                     f"No API key for provider '{provider}'. Set LLM_API_KEY."
                 )
 
-            headers = gateway_headers(self.settings)
             # Custom headers survive redirects, so following one could hand
             # the gateway credential to another host.
             http_client = (
-                DefaultAsyncHttpxClient(follow_redirects=False) if headers else None
+                DefaultAsyncHttpxClient(follow_redirects=False) if preset.credential_header else None
             )
             self._client = AsyncAnthropic(
                 # Without an explicit key the SDK picks up ANTHROPIC_API_KEY,
@@ -182,7 +181,6 @@ class AnthropicProvider(LLMProvider):
                 api_key=key or "not-needed",
                 base_url=self.settings.base_url,
                 timeout=60.0,
-                default_headers=headers,
                 http_client=http_client,
             )
         return self._client
@@ -262,9 +260,13 @@ class AnthropicProvider(LLMProvider):
                     {"name": name, "input_schema": {"type": "object"}} for name in names
                 ]
                 kwargs["tool_choice"] = {"type": "none"}
-        if labels := gateway_label_headers(self.settings):
-            kwargs["extra_headers"] = labels
+        if headers := self._gateway_headers():
+            kwargs["extra_headers"] = headers
         return kwargs
+
+    def _gateway_headers(self) -> dict[str, str]:
+        """Credential and labels of the current task; empty without a gateway."""
+        return {**gateway_headers(self.settings), **gateway_label_headers(self.settings)}
 
     def _emit_completed(
         self,
@@ -469,5 +471,6 @@ class AnthropicProvider(LLMProvider):
                 model=self.settings.model,
                 max_tokens=1,
                 messages=[{"role": "user", "content": "ping"}],
+                extra_headers=self._gateway_headers() or None,
             )
             return True

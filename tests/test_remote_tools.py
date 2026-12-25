@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from tool_server_support import (
     CREDENTIAL,
     GATEWAY_URL,
@@ -26,6 +27,7 @@ from tool_server_support import (
 )
 
 from nakama_kun.ai.exceptions import GatewayRefusedError
+from nakama_kun.ai.task_credential import TaskCredentialProvider
 from nakama_kun.ai.task_label import task_label
 from nakama_kun.orchestration.budget import AccessRefused, TaskBudget, task_budget_scope
 from nakama_kun.orchestration.evidence import build_evidence_snapshot
@@ -158,6 +160,68 @@ async def test_each_call_carries_the_credential_and_the_labels_of_its_task(
     for request, message in remote.gateway.requests:
         assert request.headers["x-agentledger-credential"] in (CREDENTIAL, replaced)
         assert "nakama_kun/call" not in str(message)
+
+
+@pytest.mark.anyio
+async def test_each_task_uses_its_own_tool_credential_on_a_shared_connection(
+    dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NAKAMA_CREDENTIAL_ISSUER_URL", "http://issuer.test:8770")
+    monkeypatch.setenv("NAKAMA_USER_LABEL_KEY", "label-key")
+    revoked: set[str] = set()
+    leases = 0
+
+    def issuer(request: httpx.Request) -> httpx.Response:
+        nonlocal leases
+        if request.method == "DELETE":
+            revoked.add("tool-" + request.url.path.rsplit("/", 1)[1])
+            return httpx.Response(204)
+        leases += 1
+        lease = {
+            "lease_id": str(leases),
+            "credential": f"model-{leases}",
+            "tool_credential": f"tool-{leases}",
+            "heartbeat_secs": 60,
+        }
+        return httpx.Response(201, json=lease)
+
+    provider = TaskCredentialProvider(
+        "http://issuer.test:8770", SecretStr("t"), httpx.MockTransport(issuer)
+    )
+    late: list[str] = []
+
+    async with _remote(dirs) as remote:
+        forward = remote.gateway.handle_async_request
+
+        async def guarded(request: httpx.Request) -> httpx.Response:
+            sent = request.headers["x-agentledger-credential"]
+            if sent in revoked:
+                late.append(f"{request.method} {sent}")
+                return httpx.Response(401, json={"error": "unauthorized", "code": 401})
+            return await forward(request)
+
+        monkeypatch.setattr(remote.gateway, "handle_async_request", guarded)
+
+        for task in ("task-one", "task-two"):
+            scope = {"task_id": task, "user": "u", "wire": "openai", "model": "m", "tools": []}
+            with task_label(task, "someone"):
+                async with provider.scope(**scope):
+                    result = await remote.router.dispatch("read_file", {"path": "app.py"})
+            assert result.success, result.error
+
+        sent_so_far = len(remote.gateway.requests)
+        outside = await remote.router.dispatch("list_files", {"path": "."})
+        assert not outside.success
+        assert "outside a task" in (outside.error or "")
+        assert len(remote.gateway.requests) == sent_so_far
+
+    calls = [request.headers for request, _ in remote.gateway.calls()]
+    assert [headers["x-agentledger-credential"] for headers in calls] == ["tool-1", "tool-2"]
+    assert [headers["x-agentledger-session"] for headers in calls] == ["task-one", "task-two"]
+    assert not [entry for entry in late if entry.startswith("POST")]
+    # Neither the static credential nor the one for models reaches the tool route.
+    used = {request.headers["x-agentledger-credential"] for request, _ in remote.gateway.requests}
+    assert used <= {"tool-1", "tool-2"}
 
 
 @pytest.mark.anyio

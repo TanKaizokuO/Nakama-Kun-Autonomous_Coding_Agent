@@ -14,6 +14,7 @@ Declared in [config.py](../src/nakama_kun/ai/config.py):
 - **`LLM_API_KEY`** (SecretStr): Key for the LLM provider. Not needed for `ollama`, `vllm`, `lmstudio`, `agentledger` or `agentledger-anthropic`. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are never used.
 - **`LLM_SUPPORTS_TOOLS`** (boolean, optional): Whether the model can call tools. Overrides the built-in table, mainly for local models.
 - **`AGENTLEDGER_CREDENTIAL`** (SecretStr): Sent as the `x-agentledger-credential` header, only by providers `agentledger` and `agentledger-anthropic`. The same two label each request of a task with `x-agentledger-session` (a random task id) and `x-agentledger-user` (a keyed hash of who started it), see [SECURITY.md](SECURITY.md#gateway-labels).
+- **`NAKAMA_USER_LABEL_KEY`** (SecretStr, optional): Key of the hash in `x-agentledger-user`. Set a long random value once and keep it, so that a user keeps the same label when the credential changes. Without it the hash is keyed with `AGENTLEDGER_CREDENTIAL`. Required with a [credential issuer](#g-task-credentials-from-an-issuer-credentialissuersettings).
 - **`HF_TOKEN`** (string, optional): Hugging Face token for downloading local models.
 
 `anthropic` and `agentledger-anthropic` use the Anthropic Messages API; every other provider uses the OpenAI chat completions API. `gemini` goes through [Google's OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai). There is deliberately no native Gemini backend, because it would bypass the AgentLedger gateway.
@@ -109,6 +110,47 @@ Declared in [voice.py](../src/nakama_kun/config/voice.py):
 - **`VOICE_ELEVENLABS_API_BASE`** (string, default: `https://api.elevenlabs.io/v1`): Speech synthesis endpoint.
 - **`VOICE_ELEVENLABS_VOICE_ID`** / **`VOICE_ELEVENLABS_MODEL_ID`**: ElevenLabs voice and model.
 - **`VOICE_AUDIO_DEVICE_INDEX`** (integer, optional): Microphone device index.
+
+### G. Task credentials from an issuer (`CredentialIssuerSettings`)
+Declared in [task_credential.py](../src/nakama_kun/ai/task_credential.py). Used only by the providers `agentledger` and `agentledger-anthropic`; see [SECURITY.md](SECURITY.md#task-credentials) for the design.
+- **`NAKAMA_CREDENTIAL_ISSUER_URL`** (string, optional): Root of the credential issuer, for example `http://issuer:8770`. When set, each task gets its own short-lived credential and `AGENTLEDGER_CREDENTIAL` is not used, not even as a fallback. A task does not start when the issuer cannot be reached.
+- **`NAKAMA_CREDENTIAL_ISSUER_TOKEN`** or **`NAKAMA_CREDENTIAL_ISSUER_TOKEN_FILE`** (required with the URL): The agent's token for the issuer. The file wins when both are set.
+
+`NAKAMA_USER_LABEL_KEY` is also required with the URL.
+
+### H. Credential issuer (`IssuerSettings`)
+A separate process: `python -m nakama_kun.credential_issuer`. Declared in [config.py](../src/nakama_kun/credential_issuer/config.py). It reads only its process environment, never `.env`. Run it as another user or in another container than the agent, and never give the agent its management key.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NAKAMA_ISSUER_GATEWAY_URL` | required | Root of the AgentLedger management API, for example `http://server:4001`. |
+| `NAKAMA_ISSUER_MANAGEMENT_KEY` or `_FILE` | required | Key that may issue and revoke credentials. Prefer a tenant credential with the role `tenant_admin` over the platform key. |
+| `NAKAMA_ISSUER_TOKEN` or `_FILE` | required | Token the agent must send; at least 32 characters. |
+| `NAKAMA_ISSUER_AGENT_ID` | required | Gateway agent that owns the credentials. Registered on first use. |
+| `NAKAMA_ISSUER_MODELS` | required | Models a task may use: comma-separated names or patterns with `*` and `?`. |
+| `NAKAMA_ISSUER_TOOLS` | required | Tools a task may use, in the same format. |
+| `NAKAMA_ISSUER_LEDGER_FILE` | required | Append-only JSON lines record of leases. Keep it on a persistent volume. |
+| `NAKAMA_ISSUER_PROVIDERS` | `openai` | `openai`, `anthropic` or both. Use `anthropic` for `agentledger-anthropic`. |
+| `NAKAMA_ISSUER_MCP` | `false` | Also issue a second credential per task, for MCP only. |
+| `NAKAMA_ISSUER_TTL_SECS` | `2100` | Lifetime of a credential, 60 to 86400. Keep it above `NAKAMA_TASK_MAX_SECONDS`. |
+| `NAKAMA_ISSUER_LEASE_SECS` | `120` | A task without a heartbeat for this long loses its credential. |
+| `NAKAMA_ISSUER_MAX_LEASES` | `20` | Open leases at one time; more are refused. |
+| `NAKAMA_ISSUER_HOST`, `NAKAMA_ISSUER_PORT` | `127.0.0.1`, `8770` | Listen address. It speaks plain HTTP: keep it on a private network. |
+
+Run one issuer process per ledger file.
+
+### I. Gateway approval bot (`ApproverSettings`)
+A separate process: `python -m nakama_kun.telegram.approver`. Declared in [approver.py](../src/nakama_kun/config/approver.py). It needs its own bot, because Telegram gives each update to one poller only and the agent must not hold this bot's token. Keep these values out of the agent's `.env`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NAKAMA_APPROVER_BOT_TOKEN` or `_FILE` | required | Token of the approval bot. |
+| `NAKAMA_APPROVER_GATEWAY_URL` | required | Root of the AgentLedger management API. |
+| `NAKAMA_APPROVER_OPERATOR_KEY` or `_FILE` | required | Key that may decide held calls: a tenant credential with the role `tenant_admin`. |
+| `NAKAMA_APPROVER_CHAT_IDS` | required | Chats that see held calls. |
+| `NAKAMA_APPROVER_USER_IDS` | required | People who may decide. Both the chat and the person must be listed. |
+| `NAKAMA_APPROVER_AUDIT_FILE` | required | Append-only JSON lines record of who decided what. |
+| `NAKAMA_APPROVER_POLL_SECS` | `3` | Pause between two polls, 1 to 60. |
 
 ---
 
