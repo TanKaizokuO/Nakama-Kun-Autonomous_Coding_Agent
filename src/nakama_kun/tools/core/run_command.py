@@ -23,7 +23,7 @@ import json
 import os
 import re
 import signal
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from loguru import logger
@@ -43,6 +43,9 @@ _DEFAULT_TIMEOUT: int = 30  # seconds
 _MAX_TIMEOUT: int = 600  # seconds
 _MAX_OUTPUT_BYTES: int = 8_000  # combined stdout + stderr bytes kept
 _READ_CHUNK: int = 4_096
+# Extra bytes captured when the output is redacted: more than the longest encoded
+# form of a secret, so a value cut by the capture limit never reaches the result.
+_REDACT_MARGIN: int = 256 * 1024
 _TERM_GRACE_S: float = 1.0
 _POLL_S: float = 0.02
 
@@ -199,12 +202,17 @@ class RunCommandTool(BaseTool):
         max_output_bytes: int = _MAX_OUTPUT_BYTES,
         env_allow: Iterable[str] = (),
         profile: CommandProfile | None = None,
+        secret_env: Callable[[], Awaitable[Mapping[str, str]]] | None = None,
+        redact: Callable[[str], str] | None = None,
     ) -> None:
         self._profile = profile  # None → NAKAMA_REPO_TRUST decides
         self._cwd = cwd  # None → inherited from the calling process
         self._approver = approver  # None → non-interactive: approval means denial
         self._max_output_bytes = max_output_bytes
         self._env_allow = tuple(env_allow)
+        # Called just before the command starts; if it fails, the command does not run.
+        self._secret_env = secret_env
+        self._redact = redact  # applied to the output before it is cut to size
 
     async def execute(self, **kwargs: Any) -> ToolResult:  # noqa: ANN401
         cmd: str = kwargs.get("cmd", "")
@@ -258,6 +266,14 @@ class RunCommandTool(BaseTool):
         self, cmd: str, argv: tuple[str, ...] | None, timeout: int, safe_cmd: str
     ) -> ToolResult:
         env = build_child_env(extra_allow=self._env_allow)
+        if self._secret_env is not None:
+            try:
+                env.update(await self._secret_env())
+            except Exception as exc:  # noqa: BLE001
+                return ToolResult(
+                    success=False,
+                    error=f"SECRETS_UNAVAILABLE: {exc}. The command was not run.",
+                )
         common: dict[str, Any] = {
             "stdin": asyncio.subprocess.DEVNULL,
             "stdout": asyncio.subprocess.PIPE,
@@ -276,7 +292,8 @@ class RunCommandTool(BaseTool):
         except Exception as exc:  # noqa: BLE001
             return ToolResult(success=False, error=f"Failed to run command: {exc}")
 
-        cap = _BoundedCapture(self._max_output_bytes)
+        margin = _REDACT_MARGIN if self._redact is not None else 0
+        cap = _BoundedCapture(self._max_output_bytes + margin)
         readers = asyncio.gather(
             _drain(proc.stdout, "stdout", cap), _drain(proc.stderr, "stderr", cap)
         )
@@ -299,7 +316,27 @@ class RunCommandTool(BaseTool):
             raise
 
         code = proc.returncode if proc.returncode is not None else -1
-        return self._result(code, cap.text("stdout"), cap.text("stderr"))
+        return self._result(code, *self._texts(cap))
+
+    def _texts(self, cap: _BoundedCapture) -> tuple[str, str]:
+        """stdout and stderr for the result, redacted if a redactor is set."""
+        if self._redact is None:
+            return cap.text("stdout"), cap.text("stderr")
+        room = self._max_output_bytes
+        texts: list[str] = []
+        for which in ("stdout", "stderr"):
+            text = self._redact(cap.data[which].decode("utf-8", errors="replace"))
+            cut = cap.truncated[which]
+            if cut:
+                # The end may hold the first part of a secret that was cut off.
+                text = text[: max(len(text) - _REDACT_MARGIN, 0)]
+            raw = text.encode("utf-8")
+            if len(raw) > room:
+                cut = True
+                text = raw[:room].decode("utf-8", errors="ignore")
+            room -= min(len(raw), room)
+            texts.append(text + (f"\n...[{which} truncated]" if cut else ""))
+        return texts[0], texts[1]
 
     @staticmethod
     def _result(code: int, stdout: str, stderr: str) -> ToolResult:

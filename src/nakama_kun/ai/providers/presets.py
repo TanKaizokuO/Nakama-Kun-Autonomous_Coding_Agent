@@ -28,6 +28,7 @@ class ProviderPreset:
 OPENROUTER = "openrouter"
 OPENAI = "openai"
 DEFAULT_PROVIDER = OPENROUTER
+CREDENTIAL_HEADER = "x-agentledger-credential"
 
 PRESETS: dict[str, ProviderPreset] = {
     OPENROUTER: ProviderPreset(
@@ -50,12 +51,12 @@ PRESETS: dict[str, ProviderPreset] = {
     "vllm": ProviderPreset("http://localhost:8000/v1", requires_key=False),
     "lmstudio": ProviderPreset("http://localhost:1234/v1", requires_key=False),
     "agentledger": ProviderPreset(
-        None, requires_key=False, credential_header="x-agentledger-credential"
+        None, requires_key=False, credential_header=CREDENTIAL_HEADER
     ),
     "agentledger-anthropic": ProviderPreset(
         None,
         requires_key=False,
-        credential_header="x-agentledger-credential",
+        credential_header=CREDENTIAL_HEADER,
         wire="anthropic",
     ),
 }
@@ -88,6 +89,19 @@ def get_preset(provider: str) -> ProviderPreset:
     return preset
 
 
+def refusal_from_body(status: int, text: str) -> GatewayRefusedError | None:
+    """The gateway's refusal in an HTTP error answer, or None for any other error."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    code = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(code, str):
+        return None
+    message = _GATEWAY_REFUSALS.get((status, code))
+    return GatewayRefusedError(code, message) if message else None
+
+
 def gateway_refusal(
     settings: AISettings, status: int, text: str
 ) -> GatewayRefusedError | None:
@@ -98,15 +112,7 @@ def gateway_refusal(
     """
     if get_preset(settings.llm_provider).credential_header is None:
         return None
-    try:
-        body = json.loads(text)
-    except ValueError:
-        return None
-    code = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(code, str):
-        return None
-    message = _GATEWAY_REFUSALS.get((status, code))
-    return GatewayRefusedError(code, message) if message else None
+    return refusal_from_body(status, text)
 
 
 def gateway_headers(settings: AISettings) -> dict[str, str]:
@@ -123,20 +129,43 @@ def gateway_headers(settings: AISettings) -> dict[str, str]:
     return {header: credential.get_secret_value()}
 
 
-def gateway_label_headers(settings: AISettings) -> dict[str, str]:
-    """Labels of the current task for a gateway provider; empty for every other.
+def _label_headers(credential: str) -> dict[str, str]:
+    """Labels of the current task; empty outside a task.
 
-    Send them per request: a provider outlives a task. The gateway stores labels
-    unmasked, so the user leaves only as a hash, keyed with the credential
-    because chat user ids are short enough to guess.
+    The gateway stores labels unmasked, so the user leaves only as a hash, keyed
+    with the credential because chat user ids are short enough to guess.
     """
     label = current_task_label()
-    credentials = gateway_headers(settings)
-    if label is None or not credentials:
+    if label is None:
         return {}
-    key = next(iter(credentials.values())).encode()
-    user = hmac.new(key, f"nakama-user:{label.user}".encode(), hashlib.sha256)
+    user = hmac.new(
+        credential.encode(), f"nakama-user:{label.user}".encode(), hashlib.sha256
+    )
     return {
         "x-agentledger-session": label.task_id,
         "x-agentledger-user": user.hexdigest()[:32],
     }
+
+
+def gateway_label_headers(settings: AISettings) -> dict[str, str]:
+    """Labels of the current task for a gateway provider; empty for every other.
+
+    Send them per request: a provider outlives a task.
+    """
+    credentials = gateway_headers(settings)
+    return _label_headers(next(iter(credentials.values()))) if credentials else {}
+
+
+def tool_gateway_headers() -> dict[str, str]:
+    """Credential and task labels for one MCP request through the gateway.
+
+    Independent of ``LLM_PROVIDER``. The settings are read on every call, so a
+    replaced credential takes effect at once.
+    """
+    secret = AISettings().agentledger_credential
+    credential = secret.get_secret_value() if secret else ""
+    if not credential:
+        raise ConfigurationError(
+            "Tool calls through the gateway need a credential. Set AGENTLEDGER_CREDENTIAL."
+        )
+    return {CREDENTIAL_HEADER: credential, **_label_headers(credential)}

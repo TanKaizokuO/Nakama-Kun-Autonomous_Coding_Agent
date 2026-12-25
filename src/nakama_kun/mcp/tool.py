@@ -5,6 +5,7 @@ from typing import Any
 
 from loguru import logger
 
+from nakama_kun.ai.exceptions import GatewayRefusedError
 from nakama_kun.mcp.client import MCPClient
 from nakama_kun.tools.interfaces import BaseTool, ToolResult
 
@@ -138,6 +139,8 @@ class MCPTool(BaseTool):
                 res = ToolResult(success=False, error=output)
             else:
                 res = ToolResult(success=True, output=output)
+        except GatewayRefusedError:
+            raise  # every later call would be refused too; the router ends the task
         except Exception as e:
             logger.error(f"Error during execution of MCP tool '{self.name}': {e}")
             res = ToolResult(success=False, error=str(e))

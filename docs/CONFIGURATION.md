@@ -53,9 +53,29 @@ Declared in [memory.py](../src/nakama_kun/config/memory.py):
 
 ### D. Model Context Protocol (MCP) Configuration (`MCPSettings`)
 Declared in [mcp.py](../src/nakama_kun/config/mcp.py):
-- **`MCP_CONFIG_PATH`** (string, default: `mcp_config.json`): Persistent stdio server definition file.
-- **`MCP_SERVERS_JSON`** (string, optional): Stringified JSON specifying baseline stdio servers.
+- **`MCP_CONFIG_PATH`** (string, default: `mcp_config.json`): Persistent server definition file.
+- **`MCP_SERVERS_JSON`** (string, optional): Stringified JSON specifying baseline servers.
 - **`MCP_CALL_TIMEOUT_S`** (float > 0, default: `120`): Longest an MCP request (tool call or `list_tools`) may wait for its server, with or without a task budget. On expiry the call is cancelled and the tool returns an error; the session stays open. Under a task budget the effective bound is `min(MCP_CALL_TIMEOUT_S, remaining budget)`.
+
+In `mcp_config.json`, `MCP_SERVERS_JSON` and `mcp.yaml` a server has either `command` (stdio) or `url` (Streamable HTTP), with optional fixed `headers`. `"gateway": true` sends the AgentLedger credential and task labels instead, and is accepted only for a `url` with the origin of `NAKAMA_TOOLS_URL`. Redirects are not followed.
+
+#### Remote core tools (agent)
+Declared in [tools.py](../src/nakama_kun/config/tools.py). Both are read from the process environment only, never from a `.env` file. The security side is in [SECURITY.md](SECURITY.md#remote-core-tools).
+- **`NAKAMA_TOOLS_URL`** (string, optional): The gateway's MCP route to the tool server, for example `http://server:4000/proxy/mcp/nakama_tools/mcp`. When set, `read_file`, `write_file`, `list_files`, `search_files` and `run_command` run on that server and never in this process, `search_vector_store` is not offered, and MCP servers without `"gateway": true` are off. Needs `AGENTLEDGER_CREDENTIAL`.
+- **`NAKAMA_TOOLS_CALL_TIMEOUT_S`** (float > 0, default: `900`): Longest one remote tool call may take, including the time the gateway holds it for approval.
+
+#### Tool server (`nakama-tools`)
+`nakama-tools`, or `python -m nakama_kun.tool_server`, serves the five core tools at `/mcp` and a health check at `GET /healthz`. Declared in [tool_server/config.py](../src/nakama_kun/tool_server/config.py), process environment only. An invalid value stops the start.
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `NAKAMA_TOOLS_WORKSPACE` | required | Absolute path of the workspace. |
+| `NAKAMA_TOOLS_TOKEN_FILE` | required | File with the token that every request except `GET /healthz` must carry as `Authorization: Bearer <token>`: at least 32 visible ASCII characters. The gateway holds the same token. |
+| `NAKAMA_TOOLS_HOST`, `NAKAMA_TOOLS_PORT` | `127.0.0.1`, `8765` | Listen address. |
+| `NAKAMA_TOOLS_ALLOWED_HOSTS` | `127.0.0.1:*,localhost:*` | Accepted `Host` headers. Only the port may be `*`. |
+| `NAKAMA_TOOLS_APPROVALS` | `deny` | Commands that need approval: `deny` refuses them, `gateway` runs them because the gateway has approved the call. |
+| `NAKAMA_TOOLS_BROKER_URL`, `NAKAMA_TOOLS_BROKER_TOKEN_FILE` | unset | Secrets broker and the file with its token. Set both or neither. |
+| `NAKAMA_TOOLS_SECRET_NAMES` | empty | Comma-separated secrets put into the environment of every command. Needs the broker. |
 
 ### E. Telegram Configuration (`TelegramSettings`)
 Declared in [telegram.py](../src/nakama_kun/config/telegram.py):

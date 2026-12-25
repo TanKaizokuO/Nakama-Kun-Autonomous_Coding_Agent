@@ -32,12 +32,14 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, TypedDict
 
-from nakama_kun.orchestration.evidence import fingerprint_file
+from nakama_kun.config.tools import remote_tools_enabled
+from nakama_kun.orchestration.evidence import FileFingerprint, fingerprint_file
 from nakama_kun.tools.safety import is_within_workspace
 
 MAX_RELEVANT_FILES = 64
 _ABSENT = "<absent>"
 _UNREADABLE = "<unreadable>"
+_COMMANDS = "<commands>"  # not a path: how many remote commands succeeded
 _PATH_ARG_KEYS = ("path", "file_path", "file", "TargetFile", "target", "directory")
 _IGNORED_PARTS = frozenset({".git", ".venv", "venv", "__pycache__", "node_modules", ".pytest_cache"})
 _PATH_TOKEN = re.compile(r"[\w./\\-]*[\w-]+\.[A-Za-z0-9]{1,8}\b")
@@ -188,9 +190,42 @@ def infer_relevant_paths(
     return [_rel(p, root) for p in list(ordered)[:MAX_RELEVANT_FILES]]
 
 
-def fingerprint_inputs(paths: Iterable[str], root: Path) -> dict[str, str]:
-    """Content fingerprint (sha256, ``<absent>`` or ``<unreadable>``) per path."""
+def fingerprint_inputs(
+    paths: Iterable[str], root: Path, observed: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Content fingerprint (sha256, ``<absent>`` or ``<unreadable>``) per path.
+
+    With *observed*, the fingerprints come from it and no file is read.
+    """
+    if observed is not None:
+        return {rel: observed.get(rel, _ABSENT) for rel in paths}
     return {rel: _fingerprint(root / rel, root) for rel in paths}
+
+
+def _observed_remotely(tool_results: Iterable[dict[str, Any]], root: Path) -> dict[str, str] | None:
+    """What the tool server reported about its workspace; None when tools run here.
+
+    This process cannot see files that a command changed, so the number of
+    commands that succeeded is an input as well.
+    """
+    if not remote_tools_enabled():
+        return None
+    observed: dict[str, str] = {}
+    commands = 0
+    for entry in tool_results:
+        if entry.get("tool") == "run_command" and entry.get("success"):
+            commands += 1
+        snapshot = entry.get("write_snapshot")
+        if not isinstance(snapshot, dict) or not snapshot.get("path"):
+            continue
+        after = FileFingerprint.from_dict(snapshot.get("after"))
+        resolved = _resolve(str(snapshot["path"]), root)
+        if after is None or resolved is None:
+            continue
+        digest = (after.sha256 or _UNREADABLE) if after.exists else _ABSENT
+        observed[_rel(resolved, root)] = digest
+    observed[_COMMANDS] = str(commands)
+    return observed
 
 
 def written_paths(tool_results: Iterable[dict[str, Any]], root: Path) -> list[str]:
@@ -217,15 +252,20 @@ def record_failure(
     """Capture a failed call with the fingerprint of its relevant inputs now."""
     from nakama_kun.orchestration.nodes import _normalize_tool_arguments
 
-    relevant = infer_relevant_paths(arguments, error, root)
+    results = list(tool_results)
+    observed = _observed_remotely(results, root)
+    # Remote: which files the call depends on is unknown, so any write counts.
+    relevant = infer_relevant_paths(arguments, error, root) if observed is None else []
     known = bool(relevant)
-    paths = relevant if known else written_paths(tool_results, root)
+    paths = relevant if known else written_paths(results, root)
+    if observed is not None:
+        paths.append(_COMMANDS)
     return {
         "tool": tool,
         "signature": signature,
         "arguments": _normalize_tool_arguments(arguments),
         "error": (error or "")[:500],
-        "relevant_inputs": fingerprint_inputs(paths, root),
+        "relevant_inputs": fingerprint_inputs(paths, root, observed),
         "dependencies_known": known,
     }
 
@@ -236,11 +276,12 @@ def inputs_changed(attempt: FailedAttempt, root: Path, tool_results: Iterable[di
     With known dependencies only those files count, so unrelated edits do not
     re-enable the call. With unknown dependencies any agent-written file counts.
     """
+    results = list(tool_results)
     stored = attempt.get("relevant_inputs", {})
     paths: list[str] = list(stored)
     if not attempt.get("dependencies_known", False):
-        paths.extend(p for p in written_paths(tool_results, root) if p not in stored)
-    current = fingerprint_inputs(paths, root)
+        paths.extend(p for p in written_paths(results, root) if p not in stored)
+    current = fingerprint_inputs(paths, root, _observed_remotely(results, root))
     return any(stored.get(path, _ABSENT) != digest for path, digest in current.items())
 
 

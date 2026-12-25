@@ -16,7 +16,9 @@ from typing import Any
 
 from loguru import logger
 
-from nakama_kun.orchestration.budget import current_budget
+from nakama_kun.ai.exceptions import GatewayRefusedError
+from nakama_kun.ai.task_label import current_task_label
+from nakama_kun.orchestration.budget import AccessRefused, current_budget
 from nakama_kun.orchestration.evidence import (
     WRITE_TOOLS,
     FileFingerprint,
@@ -28,7 +30,10 @@ from nakama_kun.security.redaction import redact_text, redact_value
 from nakama_kun.tools.command_policy import redact_command
 from nakama_kun.tools.interfaces import ToolResult
 from nakama_kun.tools.registry import ToolRegistry
+from nakama_kun.tools.remote import RemoteTool
 from nakama_kun.tools.safety import assert_within_workspace
+
+_MAX_REMEMBERED_DENIALS = 1000
 
 
 def is_mutating_command(cmd: str) -> str | None:
@@ -147,6 +152,8 @@ class ToolRouter:
     def __init__(self, registry: ToolRegistry) -> None:
         self._registry = registry
         self.violations: list[dict[str, Any]] = []
+        # Calls the gateway denied, per task: they are answered here from then on.
+        self._denied: dict[tuple[str, str, str], ToolResult] = {}
 
     async def dispatch(
         self,
@@ -225,6 +232,16 @@ class ToolRouter:
                 logger.warning(f"RETRIEVAL VIOLATION: {reason}")
                 return ToolResult(success=False, error=reason)
 
+        remote = isinstance(tool, RemoteTool)
+        denied_key: tuple[str, str, str] | None = None
+        label = current_task_label()
+        if remote and label is not None:
+            arguments_key = json.dumps(parsed_args, sort_keys=True, default=str)
+            denied_key = (label.task_id, name, arguments_key)
+            if denied_key in self._denied:
+                logger.warning(f"Tool '{name}': repeated call after a gateway denial not sent.")
+                return self._denied[denied_key].model_copy(deep=True)
+
         # Resolve path and workspace_root for diagnostic logging
         workspace_root = "N/A"
         if hasattr(tool, "_workspace_root") and tool._workspace_root:
@@ -234,7 +251,11 @@ class ToolRouter:
 
         resolved_path = "N/A"
         path_arg = parsed_args.get("path") or parsed_args.get("TargetFile") or parsed_args.get("file_path") or parsed_args.get("file")
-        if path_arg:
+        if remote:
+            # The path belongs to the tool server; this process may not have it.
+            workspace_root = "remote"
+            resolved_path = f"remote:{path_arg}" if path_arg else "N/A"
+        elif path_arg:
             try:
                 resolved_path = str(assert_within_workspace(str(path_arg), workspace_root if workspace_root != "N/A" else os.getcwd()))
             except Exception as e:
@@ -255,7 +276,13 @@ class ToolRouter:
         # verification can tell created, overwritten, unchanged and reverted apart.
         write_target: Path | None = None
         before_write: FileFingerprint | None = None
-        if name in WRITE_TOOLS and path_arg and not resolved_path.startswith(("N/A", "Error resolving")):
+        # A remote tool brings the record in its result instead.
+        if (
+            not remote
+            and name in WRITE_TOOLS
+            and path_arg
+            and not resolved_path.startswith(("N/A", "Error resolving"))
+        ):
             write_target = Path(resolved_path)
             before_write = fingerprint_file(write_target)
 
@@ -273,6 +300,12 @@ class ToolRouter:
                 result = await tool.execute(**parsed_args)
             _exec_latency_ms = (_time.perf_counter() - _exec_start) * 1000.0
             exception_info = "None"
+        except GatewayRefusedError as exc:
+            # The gateway will refuse every later call of this agent as well.
+            logger.error(f"Tool '{name}': the gateway refused this agent ({exc.code}).")
+            if budget is not None:
+                raise budget.halt(AccessRefused(exc)) from exc
+            raise
         except Exception as exc:  # noqa: BLE001
             _exec_latency_ms = 0.0
             logger.error(f"Tool '{name}' raised an unexpected error: {exc}")
@@ -282,6 +315,11 @@ class ToolRouter:
         if write_target is not None and before_write is not None:
             snapshot = make_write_snapshot(write_target, before_write, fingerprint_file(write_target))
             result.metadata = {**result.metadata, "write_snapshot": snapshot}
+
+        if denied_key is not None and result.metadata.get("gateway_denied"):
+            if len(self._denied) >= _MAX_REMEMBERED_DENIALS:
+                del self._denied[next(iter(self._denied))]
+            self._denied[denied_key] = result.model_copy(deep=True)
 
         # Record tool call in telemetry
         from nakama_kun.utils.telemetry import TelemetryCollector

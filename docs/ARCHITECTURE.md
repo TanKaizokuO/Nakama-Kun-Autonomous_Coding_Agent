@@ -100,6 +100,16 @@ Nakama-kun follows a strict layered architecture to prevent circular dependencie
 5. **AI Integration Layer (`ai/`)**: Declares standard provider contracts (`interfaces.py`), implements target endpoints (`OpenAICompatibleProvider` and `AnthropicProvider`, chosen by `factory.py`), and encapsulates chat message compilation.
 6. **Infrastructure Layer (`rag/`, `memory/`, `safety/`, `tools/`)**: Lower-level primitives supplying filesystem access, vector storage, human-in-the-loop validation, and SQL database read/write.
 
+### Remote core tools
+
+By default the core tools run in the agent process. With `NAKAMA_TOOLS_URL` set, [build_default_registry](../src/nakama_kun/tools/__init__.py) registers proxies from [remote.py](../src/nakama_kun/tools/remote.py) with the same names and schemas:
+
+```
+agent (ToolRouter, RemoteTool) --MCP over HTTP--> AgentLedger gateway --> tool server (core tools) --> workspace
+```
+
+The [tool server](../src/nakama_kun/tool_server/server.py) reuses the classes in `tools/core` and returns the write fingerprints that verification needs. See [SECURITY.md](SECURITY.md#remote-core-tools).
+
 ---
 
 ## 3. Cognitive Workflow: The LangGraph State Machine

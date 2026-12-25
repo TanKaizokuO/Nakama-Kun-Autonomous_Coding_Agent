@@ -57,6 +57,11 @@ def find_env_file() -> str:
     return ".env"  # Default fallback
 
 
+# Where tool calls and the gateway credential go, and what the tool server allows.
+# A .env file may belong to the repository being worked on, so it must not set these.
+_PROCESS_ONLY_PREFIX = "NAKAMA_TOOLS_"
+
+
 def load_env_vars() -> None:
     """Load environment variables from the `.env` file into os.environ."""
     import os
@@ -68,7 +73,12 @@ def load_env_vars() -> None:
 
     try:
         import dotenv
+
+        given = {name for name in os.environ if name.startswith(_PROCESS_ONLY_PREFIX)}
         dotenv.load_dotenv(env_file)
+        for name in [n for n in os.environ if n.startswith(_PROCESS_ONLY_PREFIX)]:
+            if name not in given:
+                del os.environ[name]
     except ImportError:
         # Fallback manual parser in case python-dotenv is not installed
         try:
@@ -83,7 +93,11 @@ def load_env_vars() -> None:
                         val = val.strip()
                         if len(val) >= 2 and val[0] in ('"', "'") and val[-1] == val[0]:
                             val = val[1:-1]
-                        if key and key not in os.environ:
+                        if (
+                            key
+                            and key not in os.environ
+                            and not key.startswith(_PROCESS_ONLY_PREFIX)
+                        ):
                             os.environ[key] = val
         except Exception:
             pass

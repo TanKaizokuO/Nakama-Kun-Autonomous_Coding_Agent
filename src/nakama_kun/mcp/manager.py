@@ -47,6 +47,36 @@ class MCPManager:
             merged.setdefault("WORKSPACE_ROOT", self.workspace_root)
         return merged
 
+    def _new_client(self, name: str, cfg: MCPServerConfig) -> MCPClient:
+        """A client for a configured server, not yet connected."""
+        if cfg.url is None:
+            return MCPClient(
+                name=name,
+                command=cfg.command,
+                args=cfg.args,
+                env=self._server_env(name, cfg.env),
+                call_timeout_s=self.settings.mcp_call_timeout_s,
+            )
+
+        from nakama_kun.ai.providers.presets import (
+            refusal_from_body,
+            tool_gateway_headers,
+        )
+
+        fixed = dict(cfg.headers or {})
+        gateway = cfg.gateway
+
+        def headers() -> dict[str, str]:
+            return {**fixed, **tool_gateway_headers()} if gateway else fixed
+
+        return MCPClient(
+            name=name,
+            url=cfg.url,
+            headers=headers,
+            refusal=refusal_from_body if gateway else None,
+            call_timeout_s=self.settings.mcp_call_timeout_s,
+        )
+
     async def connect_all(self) -> None:
         """Connects to all configured MCP servers asynchronously.
 
@@ -118,13 +148,7 @@ class MCPManager:
         )
         self.registry.register_server(server)
 
-        client = MCPClient(
-            name=name,
-            command=cfg.command,
-            args=cfg.args,
-            env=self._server_env(name, cfg.env),
-            call_timeout_s=self.settings.mcp_call_timeout_s,
-        )
+        client = self._new_client(name, cfg)
         self.clients[name] = client
         try:
             await asyncio.wait_for(client.connect(), timeout=self.connect_timeout_s)

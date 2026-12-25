@@ -147,6 +147,40 @@ tie its events and alerts to that task. No other provider receives them.
 - Labels are not proof of identity: a compromised Nakama can send any value. The gateway only uses them to
   add ways to be caught.
 
+## Remote core tools
+
+With `NAKAMA_TOOLS_URL` set, the core tools run in a separate tool server (`src/nakama_kun/tool_server/`) and the
+agent reaches them only through the AgentLedger gateway. Settings: [CONFIGURATION.md](CONFIGURATION.md#remote-core-tools-agent).
+
+- **No fallback.** The agent registers proxies only. An invalid URL stops the start. An unreachable server, an
+  HTTP error or an answer in another format is a failed call, and a failed call is not sent again by the client.
+- **Denial.** A call the gateway denies fails with `TOOL_DENIED`. The same call in the same task is then answered
+  by the router without being sent. A refusal of the agent itself, such as the kill switch, ends the task.
+- **Credential.** It is sent only to the configured URL. Redirects are not followed and proxy variables are ignored.
+- **The server keeps the checks above**: workspace confinement, the `.git` guard, the secret-file rules and the
+  command policy. `NAKAMA_TOOLS_APPROVALS=gateway` accepts commands that need approval; a command the policy denies
+  is refused in both modes. File writes inside the workspace run without a further prompt.
+- **Only the holder of the token gets a call executed.** Every request except `GET /healthz` needs the bearer token
+  in `NAKAMA_TOOLS_TOKEN_FILE`; the server does not start without one. The gateway holds it and the agent must not.
+  The server also checks the `Host` header and refuses browser origins.
+- **Commands do not get the token.** It is not in their environment. A command runs as the server's own user, so
+  the deployment must keep the file out of its reach, for example with a file in memory and a process that is not
+  dumpable. As process 1 of a container the server ends at once on a signal, so that a command cannot stop it, take
+  over its port and receive the gateway's next request.
+- **Evidence.** The server fingerprints a file around each write. The agent uses that record instead of its own
+  disk, so a file that a later command changes is not observed again, and existing tests are noticed only when a
+  tool call or its output names one.
+- **Secrets.** With a broker, `run_command` gets the names in `NAKAMA_TOOLS_SECRET_NAMES`, fetched just before the
+  command starts. If the broker does not answer, the command does not run. Fetched values are masked in every
+  tool's output. A command can still use a secret it was given, or write it to a file in another form.
+
+What this does not cover:
+
+- The agent process is kept away from the workspace by the deployment (no mount), not by this code. The workspace
+  scan, the RAG index, the web app's file views and the memory snapshot still read the agent's own directory.
+- Commands run as the same OS user as the tool server, so they can read what it can read, including both
+  token files if they are ordinary files. They can also open connections to the server's port.
+
 ## Execution lifecycle
 
 - **Asynchronous**: `asyncio.create_subprocess_exec` / `_shell`; the event loop stays responsive.
@@ -191,5 +225,7 @@ best-effort pattern matching; do not put credentials in commands.
 - `tests/security/test_git_write_denial.py`: the `.git` write deny (helper, `write_file`,
   `SafetyManager` apply and rollback, MCP filesystem server) with nested repos, gitfiles,
   case variants, symlinks and the no-approval-prompt check.
+- `tests/test_tool_server.py`, `tests/test_remote_tools.py`, `tests/test_mcp_url_servers.py`: workspace escapes,
+  approval modes, secrets, denial, kill, redirects and an unreachable server, with the gateway faked.
 - `tests/test_tools.py`, `tests/test_retrieval_safety.py`: result shape and the retrieval
   guard working together with the policy.
