@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nakama_kun.config.tools import remote_tools_enabled
 from nakama_kun.orchestration.goal_satisfaction import (
     is_retrieval_task,
     retrieval_goal_proven,
@@ -543,6 +544,7 @@ _TEST_RUNNER_RE = re.compile(
 )
 _PYTEST_NO_TESTS_EXIT = 5
 _TEST_FILE_RE = re.compile(r"^(test_.*|.*_test)\.py$")
+_TEST_FILE_MENTION_RE = re.compile(r"(?<![\w-])(?:test_[\w-]+|[\w-]+_test)\.py\b")
 _SKIP_DIRS = frozenset(
     {".git", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules"}
 )
@@ -695,6 +697,18 @@ def _workspace_has_tests(root: Path, max_files: int = 5000) -> bool:
     return False
 
 
+def _tool_results_name_tests(tool_results: list[dict[str, Any]]) -> bool:
+    """Whether a tool call or its output named a test file.
+
+    Stands in for :func:`_workspace_has_tests` when the files are on a tool server.
+    It misses tests that no call came across.
+    """
+    return any(
+        _TEST_FILE_MENTION_RE.search(f"{entry.get('arguments')} {entry.get('content')}")
+        for entry in tool_results
+    )
+
+
 def _classify_write(
     initial: FileFingerprint | None, afters: list[FileFingerprint], final: FileFingerprint
 ) -> str:
@@ -731,6 +745,21 @@ def _collect_writes(tool_results: list[dict[str, Any]], root: Path) -> _WriteHis
         for path in _extract_paths_from_arguments(entry.get("arguments") or {}):
             writes.setdefault(_resolve(path, root), (None, []))
     return writes
+
+
+def _tool_server_observations(
+    tool_results: list[dict[str, Any]], root: Path
+) -> dict[Path, FileFingerprint]:
+    """The last state the tool server reported for each path a write tool named."""
+    observed: dict[Path, FileFingerprint] = {}
+    for entry in tool_results:
+        snap = entry.get("write_snapshot")
+        if entry.get("tool") not in WRITE_TOOLS or not isinstance(snap, dict):
+            continue
+        after = FileFingerprint.from_dict(snap.get("after"))
+        if after is not None and isinstance(snap.get("path"), str):
+            observed[_resolve(snap["path"], root)] = after
+    return observed
 
 
 def _collect_validations(tool_results: list[dict[str, Any]], goal: str) -> tuple[ValidationRecord, ...]:
@@ -830,11 +859,19 @@ def build_evidence_snapshot(
             1 for c in store.command_outputs if c.success
         )
 
+    remote = remote_tools_enabled()
+    observed = _tool_server_observations(tool_results, root) if remote else {}
+
+    def final_state(path: Path) -> FileFingerprint:
+        if remote:
+            return observed.get(path, FileFingerprint(exists=True, sha256=None))
+        return fingerprint_file(path, root)
+
     records: dict[Path, ArtifactRecord] = {}
     for resolved, (initial, afters) in _collect_writes(tool_results, root).items():
         records[resolved] = ArtifactRecord(
             path=_display_path(resolved, root),
-            state=_classify_write(initial, afters, fingerprint_file(resolved, root)),
+            state=_classify_write(initial, afters, final_state(resolved)),
             required=False,
             written=True,
         )
@@ -850,7 +887,13 @@ def build_evidence_snapshot(
         else:
             records[req_path] = ArtifactRecord(
                 path=_display_path(req_path, root),
-                state=ARTIFACT_UNCHANGED if fingerprint_file(req_path, root).exists else ARTIFACT_MISSING,
+                state=(
+                    ARTIFACT_UNVERIFIED
+                    if remote
+                    else ARTIFACT_UNCHANGED
+                    if fingerprint_file(req_path, root).exists
+                    else ARTIFACT_MISSING
+                ),
                 required=True,
                 written=False,
             )
@@ -862,7 +905,7 @@ def build_evidence_snapshot(
     if modifying:
         if _VALIDATION_REQUEST_RE.search(goal):
             required_because = "the task asked for tests"
-        elif _workspace_has_tests(root):
+        elif _tool_results_name_tests(tool_results) if remote else _workspace_has_tests(root):
             required_because = "the workspace contains tests"
         failures, gaps = _gate_modifying(artifacts, validations, required_because)
         if known_root is None:

@@ -200,6 +200,10 @@ class TaskBudget:
                 BudgetExhausted("time", f"wall-clock limit of {self.max_seconds:g}s reached")
             )
 
+    def halt(self, stop: BudgetStop) -> BudgetStop:
+        """End the task; returns the stop to raise, which is the first one recorded."""
+        return self._halt(stop)
+
     # ── tools ────────────────────────────────────────────────────────────
     def note_tool_attempt(self) -> None:
         """Count a tool call the model asked for, dispatched or not."""

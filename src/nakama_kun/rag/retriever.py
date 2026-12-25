@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +94,25 @@ class BGEReranker:
             results.append((chunk, final_score))
             
         return results
+
+
+_MEMORY_RECORD_PATH = re.compile(r"^memory://(successful_tasks|failure_records|verification_reports)/(\d+)$")
+
+
+def _verified_memory_ids(db_path: Path, table: str) -> set[int]:
+    """Row ids with intact provenance. Fails closed: an unreadable database verifies nothing."""
+    from nakama_kun.memory.sqlite_store import (
+        verified_row_ids,  # local: memory imports rag
+    )
+
+    if not db_path.exists():
+        return set()
+    try:
+        with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
+            return verified_row_ids(conn, table)
+    except sqlite3.Error as exc:
+        logger.warning(f"Could not check memory provenance: {exc}")
+        return set()
 
 
 class ContextAssembler:
@@ -262,10 +283,10 @@ class ContextAssembler:
                     truncated_content = content[:max_chars] + "\n[Truncated due to token budget]"
                     formatted_body = f"```{lang_code}\n{truncated_content}\n```"
                     block_text = f"{header}\n{symbols_line}{section_line}{formatted_body}"
-                    context_blocks.append(block_text)
+                    context_blocks.append(wrap_untrusted(block_text, f"rag:{path}"))
                 break
             
-            context_blocks.append(block_text)
+            context_blocks.append(wrap_untrusted(block_text, f"rag:{path}"))
             current_token_count += block_tokens
             block_idx += 1
 
@@ -434,11 +455,12 @@ def format_planner_knowledge_context(results: list[RetrievalResult]) -> str:
     for r in results:
         source_file = os.path.basename(r.source_path) if not r.source_path.startswith("memory://") else r.source_path
         summary = summarize_chunk_content(r.content, r.source_type)
-        blocks.append(
+        block = (
             f"Source:\n{source_file}\n\n"
             f"Relevance Score: {r.score:.2f}\n\n"
             f"Summarized Content:\n{summary}"
         )
+        blocks.append(wrap_untrusted(block, f"rag:{r.source_path}"))
     return "\n\n".join(blocks) + "\n"
 
 
@@ -449,6 +471,23 @@ class Retriever:
         self.vector_store = vector_store
         self.reranker = BGEReranker()
         self.analytics_history: list[RetrievalAnalytics] = []
+
+    def _drop_unverified_memory(self, results: list[RetrievalResult]) -> list[RetrievalResult]:
+        """Drop indexed memory records that are unverified or purged since they were indexed."""
+        verified: dict[str, set[int]] = {}
+        kept: list[RetrievalResult] = []
+        for result in results:
+            match = _MEMORY_RECORD_PATH.match(result.source_path)
+            if match is None:
+                kept.append(result)
+                continue
+            table = "successful_tasks" if match[1] == "successful_tasks" else "failure_records"
+            if table not in verified:
+                workspace = str(self.vector_store.db_path).split("/.rag")[0]
+                verified[table] = _verified_memory_ids(Path(workspace) / "nakama_memory.db", table)
+            if int(match[2]) in verified[table]:
+                kept.append(result)
+        return kept
 
     def retrieve(self, query: str, limit: int = 5) -> list[RetrievalResult]:
         """Query vector database, rerank with BGE-Reranker, and return top limit results."""
@@ -504,7 +543,7 @@ class Retriever:
                 )
 
             actual_limit = limit if limit != 5 else strategy.limit
-            final_results = results[:actual_limit]
+            final_results = self._drop_unverified_memory(results)[:actual_limit]
             self._record_analytics(query, start_time, candidates, final_results)
             return final_results
             
@@ -653,7 +692,7 @@ class Retriever:
                     )
                 )
 
-            final_results = results[:limit]
+            final_results = self._drop_unverified_memory(results)[:limit]
             self._record_analytics(query, start_time, filtered_candidates, final_results)
             return final_results
 
@@ -668,13 +707,13 @@ class Retriever:
         workspace = str(self.vector_store.db_path).split("/.rag")[0]
         assembler = ContextAssembler(workspace_root=workspace)
         text = assembler.assemble(results)
-        return wrap_untrusted(text, "rag") if text else text
+        return text
 
     def retrieve_planner_context(self, query: str, limit: int = 5) -> str:
         """Retrieve context and format it as Planner Knowledge Context."""
         results = self.retrieve(query, limit=limit)
         text = format_planner_knowledge_context(results)
-        return wrap_untrusted(text, "rag") if text else text
+        return text
 
     def _record_analytics(
         self,

@@ -148,18 +148,16 @@ class OpenAICompatibleProvider(LLMProvider):
                     f"No API key for provider '{provider}'. Set LLM_API_KEY."
                 )
 
-            headers = gateway_headers(self.settings)
             # httpx keeps custom headers across redirects, so following one
             # could hand the gateway credential to another host.
             http_client = (
-                DefaultAsyncHttpxClient(follow_redirects=False) if headers else None
+                DefaultAsyncHttpxClient(follow_redirects=False) if preset.credential_header else None
             )
             self._client = AsyncOpenAI(
                 # Given no key the SDK reads OPENAI_API_KEY and would send it here.
                 api_key=key or "not-needed",
                 base_url=self.settings.base_url,
                 timeout=60.0,
-                default_headers=headers,
                 http_client=http_client,
             )
         return self._client
@@ -222,9 +220,13 @@ class OpenAICompatibleProvider(LLMProvider):
             kwargs["tools"] = tools
         if tool_choice:
             kwargs["tool_choice"] = tool_choice
-        if labels := gateway_label_headers(self.settings):
-            kwargs["extra_headers"] = labels
+        if headers := self._gateway_headers():
+            kwargs["extra_headers"] = headers
         return kwargs
+
+    def _gateway_headers(self) -> dict[str, str]:
+        """Credential and labels of the current task; empty without a gateway."""
+        return {**gateway_headers(self.settings), **gateway_label_headers(self.settings)}
 
     def _emit_completed(
         self,
@@ -389,5 +391,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 "messages": [{"role": "user", "content": "ping"}],
                 cap_param: 1,
             }
+            if headers := self._gateway_headers():
+                kwargs["extra_headers"] = headers
             await self.client.chat.completions.create(**kwargs)
             return True

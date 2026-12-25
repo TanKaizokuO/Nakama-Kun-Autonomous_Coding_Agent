@@ -55,27 +55,29 @@ class RetrieverAgent(BaseAgent):
         except Exception as e:
             logger.warning(f"[RetrieverAgent] Dependency analysis failed: {e}")
 
-        # 3. Format context string
+        # 3. Format context string: each chunk is labelled with its own source
         candidates_str = ""
         for i, r in enumerate(results):
-            candidates_str += f"Candidate {i+1}:\n"
-            candidates_str += f"  Path: {r.source_path}\n"
-            candidates_str += f"  Type: {r.source_type}\n"
-            candidates_str += f"  Score: {r.score}\n"
-            candidates_str += f"  Snippet:\n{r.content}\n"
+            chunk_str = (
+                f"Candidate {i+1}:\n"
+                f"  Path: {r.source_path}\n"
+                f"  Type: {r.source_type}\n"
+                f"  Score: {r.score}\n"
+                f"  Snippet:\n{r.content}"
+            )
+            candidates_str += wrap_untrusted(chunk_str, f"rag:{r.source_path}") + "\n"
             candidates_str += "-" * 40 + "\n"
 
         if related_files:
-            candidates_str += "\nDependency / Related Files:\n"
-            for f in related_files:
-                candidates_str += f"  - {f}\n"
+            listing = "\n".join(f"  - {f}" for f in related_files)
+            candidates_str += "\nDependency / Related Files:\n" + wrap_untrusted(listing, "rag:related_files") + "\n"
 
         # 4. Formulate prompt for LLM structuring
         workspace_context = state.get("workspace_context") or ""
         user_prompt = (
             f"Goal: {goal}\n"
-            f"Workspace Context: {workspace_context}\n\n"
-            f"### Candidate Retrieval Chunks:\n{wrap_untrusted(candidates_str, 'rag')}\n"
+            f"Workspace Context: {wrap_untrusted(workspace_context, 'repo:workspace_summary')}\n\n"
+            f"### Candidate Retrieval Chunks:\n{candidates_str}\n"
             "Please analyze the candidates and dependencies, select the most relevant files/documentation, "
             "and produce a structured RetrievalPackage JSON with 'retrieved_files', 'summaries', 'citations', and 'relevance_scores'."
         )

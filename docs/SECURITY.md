@@ -105,7 +105,8 @@ the model is fooled and obeys.
 | Credential files are refused by `read_file`, skipped by `search_files` and the RAG index, and refused by the MCP filesystem server's `read_file`. Links are resolved first. One definition: `security/sensitive_paths.py`. | tools, RAG | always |
 | Untrusted-repo command profile: only a short list of plain read commands runs without approval. `python`, `pytest`, `make`, linters, package scripts, `git`, recursive `grep`, globs, redirections and reads outside the workspace need approval, so non-interactive modes refuse them. | `tools/command_policy.py` | `NAKAMA_REPO_TRUST=untrusted` |
 | Credentials are masked in telemetry (JSONL, console, web bus) and in the router's log lines. | `security/redaction.py` | always |
-| Tool results and RAG text are wrapped in `<untrusted-content>` with a random id, look-alike tags inside are defanged, and the system prompts say to treat the text as data. | `security/provenance.py` | always |
+| Tool results, RAG chunks, recalled memory records, the workspace summary and the planner's retry history are wrapped in `<untrusted-content>` with a random id and the source in the label. Look-alike tags inside are defanged, and the system prompts say to treat the text as data. | `security/provenance.py` | always |
+| Only evidence-verified outcomes are stored in memory, and only rows with intact provenance are recalled. | `memory/policy.py` | always |
 
 `NAKAMA_REPO_TRUST` defaults to `trusted`, which keeps the command policy described above unchanged.
 Any unrecognised value counts as `untrusted`. **Set it to `untrusted` before opening a repository you
@@ -128,8 +129,51 @@ scoped credential and the kill switch.
   `grep -r`, or any repo code.
 - Writes are not checked for secrets, and an approved write can plant code that a later approved command runs.
 - MCP tools whose names look read-only run without approval, unless `MCP_REQUIRE_APPROVAL_ALL=true`.
-- The workspace summary and long-term memory enter planner prompts without a label.
 - Redaction is pattern matching. A bare secret with no recognisable name or shape is not masked.
+
+## Context and memory integrity
+
+Untrusted content (tool output, repository files, RAG chunks, persistent memory) is labelled wherever it
+enters a prompt. The label names the source: `tool:<name>`, `rag:<path>`, `repo:workspace_summary`,
+`retry history`, `memory:<source> record:<id> task:<id>`, `memory:user_preferences`.
+
+**Write policy** (`memory/policy.py`). A record is stored only with a verification method that rests on
+something observed: a disk fingerprint change (with or without a passing validation), a failed command, or
+required artifacts that were not created. A reviewer's opinion alone is refused. Every refusal is logged
+with its reason.
+
+**Provenance.** Each record carries task id, time, source, a SHA-256 over content and provenance, the
+verification method, and whether untrusted content influenced the run. Influence defaults to yes; it is no
+only when the planner recorded no untrusted input and no tool other than `write_file` ran.
+
+**Recall.** The vector store only names candidates. The text comes from SQLite, and a row is served only if
+it is verified and its hash matches. The same check applies to memory rows in the RAG index, both when
+indexing and when retrieving.
+
+**Migration.** The new columns are added in place. Older rows stay readable, are marked `unverified` and are
+not put into prompts.
+
+**Trace and purge.**
+
+```sh
+nakama_kun memory records [--task ID] [--source SOURCE] [--workspace PATH]
+nakama_kun memory purge RECORD_ID [--yes] [--workspace PATH]
+```
+
+`purge` asks for confirmation unless `--yes`, removes the vector documents and the row, and writes a line to
+the `memory_audit` table with ids, source and hash, never the content.
+
+**Limits**
+
+- Labels are advice to the model. The tool controls above are the boundary.
+- Verified means the outcome was observed, not that the stored text is benign: a goal or plan summary can
+  still carry injected text, which is why recalled records stay labelled.
+- The hash detects edited rows. It is not a signature; whoever can write the database can recompute it.
+- A purged record's chunk can stay on disk in the RAG index until the next reindex. It is not retrieved.
+- `purge` covers success and failure records, not learned preferences or conversation history.
+
+**Tests**: `tests/test_memory_integrity.py`, and `tests/security/test_memory_poisoning.py` (a scripted model
+that runs every instruction it reads, against a poisoned record and a poisoned chunk).
 
 ## Gateway labels
 
@@ -139,13 +183,105 @@ tie its events and alerts to that task. No other provider receives them.
 | Header | Value |
 | :--- | :--- |
 | `x-agentledger-session` | The task's UUID. For agent runs from the CLI, Telegram and the web app it is the id in the task history. A Telegram chat id is never sent. |
-| `x-agentledger-user` | First 32 hex digits of an HMAC-SHA256 of the user, keyed with `AGENTLEDGER_CREDENTIAL`: the Telegram user id, or one fixed value for the CLI and the web app. |
+| `x-agentledger-user` | First 32 hex digits of an HMAC-SHA256 of the user, keyed with `NAKAMA_USER_LABEL_KEY`, or with `AGENTLEDGER_CREDENTIAL` when that is unset: the Telegram user id, or one fixed value for the CLI and the web app. |
 
 - The gateway stores labels unmasked. Whoever reads its events cannot turn the hash back into a user id
-  without the credential; whoever holds the credential can test guesses.
-- A new credential gives every user a new hash, so counts do not carry over a rotation.
+  without the key; whoever holds the key can test guesses.
+- A new key gives every user a new hash. Without `NAKAMA_USER_LABEL_KEY` that happens with every new
+  credential, so counts do not carry over a rotation.
 - Labels are not proof of identity: a compromised Nakama can send any value. The gateway only uses them to
   add ways to be caught.
+
+## Remote core tools
+
+With `NAKAMA_TOOLS_URL` set, the core tools run in a separate tool server (`src/nakama_kun/tool_server/`) and the
+agent reaches them only through the AgentLedger gateway. Settings: [CONFIGURATION.md](CONFIGURATION.md#remote-core-tools-agent).
+
+- **No fallback.** The agent registers proxies only. An invalid URL stops the start. An unreachable server, an
+  HTTP error or an answer in another format is a failed call, and a failed call is not sent again by the client.
+- **Denial.** A call the gateway denies fails with `TOOL_DENIED`. The same call in the same task is then answered
+  by the router without being sent. A refusal of the agent itself, such as the kill switch, ends the task.
+- **Credential.** With a credential issuer, a tool call uses the tool credential of its task
+  (`NAKAMA_ISSUER_MCP=true`) and never the static one. It is sent only to the configured URL. Redirects are not followed and proxy variables are ignored.
+- **The server keeps the checks above**: workspace confinement, the `.git` guard, the secret-file rules and the
+  command policy. `NAKAMA_TOOLS_APPROVALS=gateway` accepts commands that need approval; a command the policy denies
+  is refused in both modes. File writes inside the workspace run without a further prompt.
+- **Only the holder of the token gets a call executed.** Every request except `GET /healthz` needs the bearer token
+  in `NAKAMA_TOOLS_TOKEN_FILE`; the server does not start without one. The gateway holds it and the agent must not.
+  The server also checks the `Host` header and refuses browser origins.
+- **Commands do not get the token.** It is not in their environment. A command runs as the server's own user, so
+  the deployment must keep the file out of its reach, for example with a file in memory and a process that is not
+  dumpable. As process 1 of a container the server ends at once on a signal, so that a command cannot stop it, take
+  over its port and receive the gateway's next request.
+- **Evidence.** The server fingerprints a file around each write. The agent uses that record instead of its own
+  disk, so a file that a later command changes is not observed again, and existing tests are noticed only when a
+  tool call or its output names one.
+- **Secrets.** With a broker, `run_command` gets the names in `NAKAMA_TOOLS_SECRET_NAMES`, fetched just before the
+  command starts. If the broker does not answer, the command does not run. Fetched values are masked in every
+  tool's output. A command can still use a secret it was given, or write it to a file in another form.
+
+What this does not cover:
+
+- The agent process is kept away from the workspace by the deployment (no mount), not by this code. The workspace
+  scan, the RAG index, the web app's file views and the memory snapshot still read the agent's own directory.
+- Commands run as the same OS user as the tool server, so they can read what it can read, including both
+  token files if they are ordinary files. They can also open connections to the server's port.
+
+## Task credentials
+
+With `NAKAMA_CREDENTIAL_ISSUER_URL` set, every task gets its own gateway credential
+([settings](CONFIGURATION.md#g-task-credentials-from-an-issuer-credentialissuersettings)). Without it, the static
+`AGENTLEDGER_CREDENTIAL` is used as before.
+
+- **The issuer is a separate service** (`python -m nakama_kun.credential_issuer`). It holds the management key; the
+  agent holds only a token for the issuer. This separation is real only if the two run as different users or in
+  different containers. A supervisor that starts the agent was not chosen: the web app and the bot run many tasks in
+  one process.
+- **Scope**: one provider, the configured model, and the tools registered when the task starts. The issuer's own
+  lists are the ceiling, and it accepts no wildcard, lifetime or unhashed user from the agent.
+- **Lifetime**: revoked when the task ends, also after an error or a budget stop. The agent sends heartbeats; after a
+  crash they stop and the issuer revokes the credential. If the issuer is down too, the time to live ends it.
+- **Failure**: no issuer, no task. A credential that expires or is revoked ends the task; no new one is fetched and
+  nothing is retried. A model call outside a task is refused.
+- **Isolation**: the credential is a context variable and is sent per request, so concurrent tasks that share a
+  client do not share a credential.
+- **Attribution**: the gateway has no user field on a credential. The issuer's ledger ties each credential id to the
+  task id and the hashed user. It never contains a credential.
+
+**Known gaps**
+
+- A compromised agent can ask the issuer for more credentials, within its policy and lease limit, and can name any
+  user hash and task id. The kill switch of the gateway stops all of them.
+- The gateway refuses MCP to a credential that is scoped to models. MCP therefore needs the second credential from
+  `NAKAMA_ISSUER_MCP=true`.
+- `ask` and `plan` turns get a credential without tools.
+- MCP servers with `"gateway": true` connect before the task has its credential. With an issuer they are refused and
+  their tools are missing. The remote core tools connect inside the task and are not affected.
+
+## Approval of held tool calls
+
+A gateway policy can hold a tool call until somebody decides. `python -m nakama_kun.telegram.approver` shows these
+calls in Telegram. It is not part of the agent: it has its own bot, its own operator key and its own process. The
+approvals of file changes in the agent's bot are separate from it.
+
+- **Fail closed**: only an approval confirmed by the gateway releases a call. Without a decision the gateway denies
+  the call when its time is over. The bot never repeats a decision by itself; after an error it reports the state.
+- **Who**: the chat and the person must both be on the allow-lists.
+- **What was shown is what is decided**: before a decision the bot reads the call again and compares a SHA-256 over
+  agent, tool, resource, policy, arguments and hidden parts. If anything differs, nothing is sent.
+- **Display**: plain text without link previews. Control, zero-width and bidirectional characters are escaped. A call
+  that does not fit is sent in full as a file first; without the file there are no buttons.
+- **Hidden parts**: the gateway masks secrets and cuts long names. Such a call is marked, and its button says that
+  hidden parts are approved.
+- **Record**: the gateway verifies only the operator key. The bot sends `telegram:<user id>` as the approver, which the
+  gateway stores as an unverified claim. The bot also writes the Telegram user id to
+  `NAKAMA_APPROVER_AUDIT_FILE` before it sends a decision. If that fails, an approval is not sent; a rejection is.
+
+**Known gaps**
+
+- Arguments of held calls, masked by the gateway, are sent to Telegram.
+- After a restart, open calls are shown again; the buttons of the old messages no longer work.
+- Whoever controls an allow-listed Telegram account can approve calls.
 
 ## Execution lifecycle
 
@@ -191,5 +327,10 @@ best-effort pattern matching; do not put credentials in commands.
 - `tests/security/test_git_write_denial.py`: the `.git` write deny (helper, `write_file`,
   `SafetyManager` apply and rollback, MCP filesystem server) with nested repos, gitfiles,
   case variants, symlinks and the no-approval-prompt check.
+- `tests/test_tool_server.py`, `tests/test_remote_tools.py`, `tests/test_mcp_url_servers.py`: workspace escapes,
+  approval modes, secrets, denial, kill, redirects and an unreachable server, with the gateway faked.
+- `tests/test_task_credentials.py`, `tests/test_credential_issuer.py`: isolation of concurrent tasks, no task
+  without an issuer, no retry after a revocation, and the issuer's policy, leases and restart.
+- `tests/security/test_gateway_approvals.py`: display, allow-lists, binding to what was shown, races and errors.
 - `tests/test_tools.py`, `tests/test_retrieval_safety.py`: result shape and the retrieval
   guard working together with the policy.

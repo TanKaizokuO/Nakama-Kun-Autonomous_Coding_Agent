@@ -208,7 +208,9 @@ async def _run_ask_logic(
             from nakama_kun.ai.factory import create_provider
             from nakama_kun.ai.prompts.system_prompt import ASK_SYSTEM_PROMPT
             from nakama_kun.ai.services.chat_service import ChatService
+            from nakama_kun.ai.task_credential import task_credential_scope
             from nakama_kun.memory import get_memory_repository
+            from nakama_kun.security.provenance import wrap_untrusted
             from nakama_kun.workspace.context import WorkspaceContextBuilder
 
             ai_settings = AISettings()
@@ -230,14 +232,17 @@ async def _run_ask_logic(
                 logger.warning(f"Failed to load Telegram memory: {e}")
 
             try:
-                workspace_context = WorkspaceContextBuilder().build_summary()
+                workspace_context = wrap_untrusted(
+                    WorkspaceContextBuilder().build_summary(), "repo:workspace_summary"
+                )
                 chat_service.system_prompt = (
                     f"{ASK_SYSTEM_PROMPT}\n\n{workspace_context}"
                 )
             except Exception:
                 chat_service.system_prompt = ASK_SYSTEM_PROMPT
 
-            response = await chat_service.chat(question)
+            async with task_credential_scope(chat_service.provider):
+                response = await chat_service.chat(question)
             reply = response.content or "No response from AI."
 
             if conversation_id:
@@ -305,6 +310,7 @@ async def plan_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             from nakama_kun.ai.factory import create_provider
             from nakama_kun.ai.services.chat_service import ChatService
             from nakama_kun.ai.services.planner_service import PlannerService
+            from nakama_kun.ai.task_credential import task_credential_scope
             from nakama_kun.memory import get_memory_repository
 
             ai_settings = AISettings()
@@ -326,7 +332,8 @@ async def plan_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             except Exception as e:
                 logger.warning(f"Failed to load Telegram memory: {e}")
 
-            plan, raw_text = await planner_service.plan(goal)
+            async with task_credential_scope(chat_service.provider):
+                plan, raw_text = await planner_service.plan(goal)
 
             if conversation_id:
                 try:

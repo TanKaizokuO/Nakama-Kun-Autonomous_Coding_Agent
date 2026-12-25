@@ -12,7 +12,10 @@ from nakama_kun.ai.prompts.system_prompt import (
 )
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.task_label import current_task_label
 from nakama_kun.ai.token_stream import complete_text
+from nakama_kun.memory.models import Provenance
+from nakama_kun.memory.policy import FAILED_COMMAND, MISSING_ARTIFACTS
 from nakama_kun.orchestration.evidence import (
     build_evidence_snapshot,
     build_evidence_store,
@@ -23,7 +26,10 @@ from nakama_kun.orchestration.goal_satisfaction import (
     check_goal_satisfaction,
     retrieval_goal_proven,
 )
-from nakama_kun.orchestration.outcome_memory import persist_verified_outcome_async
+from nakama_kun.orchestration.outcome_memory import (
+    persist_verified_outcome_async,
+    untrusted_influence,
+)
 from nakama_kun.orchestration.retry_inputs import FailedAttempt, ValidationFailure
 from nakama_kun.orchestration.state import AgentState, RetryMemory
 from nakama_kun.orchestration.task_classifier import (
@@ -1182,21 +1188,32 @@ def make_reviewer_node(chat_service: ChatService, workspace_root: str | None = N
                                 args_str = json.dumps(args) if isinstance(args, dict) else str(args)
                                 attempted_actions.append(f"{t}({args_str})")
                                 
-                    failure_message = res.get("reviewer_feedback") or ""
-                    if not failure_message and verification_report:
-                        signal = verification_report.evaluate_outcome()
-                        failure_message = signal.reason
-                    if not failure_message:
-                        failure_message = "Rejected by QA reviewer."
-                        
-                    missing_artifacts = state.get("missing_artifacts", [])
-                    if missing_artifacts or "Missing Required Artifacts" in failure_message:
+                    # Only observable failures are stored, with a deterministic message. A rejection
+                    # that rests on reviewer opinion has no provenance and the policy refuses it.
+                    missing_artifacts = res.get("missing_artifacts") or state.get("missing_artifacts") or []
+                    signal = verification_report.evaluate_outcome() if verification_report else None
+                    verification = None
+                    failure_message = res.get("reviewer_feedback") or "Rejected by QA reviewer."
+                    failure_type = "QA_REJECTION"
+                    if missing_artifacts:
                         failure_type = "MISSING_ARTIFACTS"
-                    elif verification_report and verification_report.evaluate_outcome().any_test_failed:
+                        verification = MISSING_ARTIFACTS
+                        failure_message = f"Missing Required Artifacts: {', '.join(missing_artifacts)}"
+                    elif signal is not None and signal.any_test_failed:
                         failure_type = "TEST_FAILURE"
-                    else:
-                        failure_type = "QA_REJECTION"
-                        
+                        verification = FAILED_COMMAND
+                        failure_message = signal.reason
+
+                    provenance = None
+                    if verification is not None:
+                        label = current_task_label()
+                        provenance = Provenance(
+                            source="agent_run:review",
+                            verification=verification,
+                            task_id=label.task_id if label else "",
+                            untrusted_influence=untrusted_influence(state),
+                        )
+
                     route = res.get("reviewer_route") or "planner"
                     resolution = f"Route to {route}"
                     
@@ -1206,6 +1223,7 @@ def make_reviewer_node(chat_service: ChatService, workspace_root: str | None = N
                         failure_type=failure_type,
                         failure_message=failure_message,
                         resolution=resolution,
+                        provenance=provenance,
                     )
         except Exception as e:
             logger.warning(f"Failed to log experience in MemoryManager: {e}")

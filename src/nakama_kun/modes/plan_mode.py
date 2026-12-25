@@ -18,6 +18,7 @@ from nakama_kun.ai.exceptions import (
 from nakama_kun.ai.models.plan import Plan
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.task_credential import task_credential_scope
 from nakama_kun.ai.token_stream import TokenSink, token_sink
 from nakama_kun.core.constants import APP_VERSION, Colours, NavSignal
 from nakama_kun.modes.base import BaseMode
@@ -119,11 +120,12 @@ class PlanMode(BaseMode):
 
                     # Stream the model reply into a transient panel; the structured
                     # plan replaces it once generation has finished.
-                    with (
-                        Live(Text(""), auto_refresh=False, transient=True) as live,
-                        token_sink(_live_token_sink(live)),
-                    ):
-                        plan, raw_text = await self._planner_service.plan(user_msg)
+                    async with task_credential_scope(self._chat_service.provider):
+                        with (
+                            Live(Text(""), auto_refresh=False, transient=True) as live,
+                            token_sink(_live_token_sink(live)),
+                        ):
+                            plan, raw_text = await self._planner_service.plan(user_msg)
 
                     if plan is not None:
                         self._render_plan(plan)

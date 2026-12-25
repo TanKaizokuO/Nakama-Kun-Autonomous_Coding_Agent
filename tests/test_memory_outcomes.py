@@ -19,7 +19,8 @@ from nakama_kun.ai.models.plan import Plan
 from nakama_kun.ai.models.response import AIResponse
 from nakama_kun.config.memory import MemorySettings
 from nakama_kun.memory.manager import MemoryManager
-from nakama_kun.memory.models import SuccessfulTask
+from nakama_kun.memory.models import Provenance, SuccessfulTask
+from nakama_kun.memory.policy import DISK_FINGERPRINT
 from nakama_kun.memory.recall_eval import (
     LABELED_SET,
     RecallResult,
@@ -35,6 +36,7 @@ from nakama_kun.orchestration.nodes import (
 from nakama_kun.rag.embeddings import BGEM3EmbeddingProvider
 
 GOAL = "Add a retry decorator with exponential backoff to the http client"
+PROVENANCE = Provenance(source="test", verification=DISK_FINGERPRINT)
 
 
 @pytest.fixture(autouse=True)
@@ -125,7 +127,7 @@ def _seed(manager: MemoryManager, goal: str, age_days: float) -> SuccessfulTask:
         outcome="completed; 1 file(s) changed",
         timestamp=datetime.now(UTC) - timedelta(days=age_days),
         workspace_id=manager.workspace_id,
-    )
+    ).sealed(PROVENANCE)
     manager.store.save_success(task)
     manager.indexer.index_success(task)
     return task
@@ -286,7 +288,7 @@ def test_no_cross_workspace_leakage_in_sqlite_vectors_or_cache(tmp_path: Path, d
     mgr_b = MemoryManager(store, workspace_root=ws_b)
     assert mgr_a.workspace_id != mgr_b.workspace_id
 
-    mgr_a.save_successful_task(GOAL, "plan", ["retry.py"], ["write_file"], "completed; 1 file(s) changed")
+    mgr_a.save_successful_task(GOAL, "plan", ["retry.py"], ["write_file"], "completed; 1 file(s) changed", PROVENANCE)
 
     # Same SQLite file, same vector directory (absolute path from the settings): still partitioned.
     assert len(store.get_successes(mgr_a.workspace_id)) == 1
@@ -398,7 +400,7 @@ def test_saving_a_new_outcome_applies_retention_to_old_records(tmp_path: Path, d
     mgr = MemoryManager(SQLiteMemoryStore(db_path), workspace_root=_workspace(tmp_path, "ws"), retention_days=30)
     old = _seed(mgr, "ancient goal about rotating logs", age_days=100)
 
-    mgr.save_successful_task(GOAL, "plan", ["retry.py"], ["write_file"], "completed; 1 file(s) changed")
+    mgr.save_successful_task(GOAL, "plan", ["retry.py"], ["write_file"], "completed; 1 file(s) changed", PROVENANCE)
 
     sqlite_ids, vector_ids = _ids(mgr)
     assert sqlite_ids == vector_ids

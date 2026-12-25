@@ -102,6 +102,8 @@ def measure_cross_session_recall(
         base = Path(root) if root else Path(tmp)
         with _offline_memory_env(base):
             from nakama_kun.memory.manager import MemoryManager
+            from nakama_kun.memory.models import Provenance
+            from nakama_kun.memory.policy import DISK_FINGERPRINT
             from nakama_kun.memory.retriever import ExperienceRetriever
             from nakama_kun.memory.sqlite_store import SQLiteMemoryStore
 
@@ -118,6 +120,9 @@ def measure_cross_session_recall(
                     files_changed=["src/example.py"],
                     tools_used=["write_file"],
                     outcome="completed; 1 file(s) changed",
+                    provenance=Provenance(
+                        source="recall_eval", verification=DISK_FINGERPRINT, untrusted_influence=False
+                    ),
                 )
 
             # Session two: nothing carried over in memory; only the files on disk.

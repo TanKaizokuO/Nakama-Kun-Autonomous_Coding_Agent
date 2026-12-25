@@ -18,6 +18,7 @@ from typing import Any
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
+from nakama_kun.ai.task_credential import task_credential_scope
 from nakama_kun.ai.task_label import task_label
 from nakama_kun.orchestration.budget import BudgetStop, TaskBudget, task_budget_scope
 from nakama_kun.orchestration.nodes import RESEARCH_THRESHOLD
@@ -153,16 +154,20 @@ async def run_agent_task(
     started = time.perf_counter()
     stopped: BudgetStop | None = None
     try:
-        with task_label(), task_budget_scope(budget, chat_service):
-            async for update in graph.astream(state, config=config, stream_mode="updates"):
-                node_name, node_data = next(iter(update.items()))
-                nodes.append(node_name)
-                if not isinstance(node_data, dict):
-                    continue
-                if node_name == "final_response" and node_data.get("final_response"):
-                    report = node_data["final_response"]
-                for result in node_data.get("tool_results") or []:
-                    tool_results.append(result)
+        with task_label():
+            async with task_credential_scope(
+                chat_service.provider, tool_registry.all_schemas()
+            ):
+                with task_budget_scope(budget, chat_service):
+                    async for update in graph.astream(state, config=config, stream_mode="updates"):
+                        node_name, node_data = next(iter(update.items()))
+                        nodes.append(node_name)
+                        if not isinstance(node_data, dict):
+                            continue
+                        if node_name == "final_response" and node_data.get("final_response"):
+                            report = node_data["final_response"]
+                        for result in node_data.get("tool_results") or []:
+                            tool_results.append(result)
     except BudgetStop as stop:
         # Budget stops are terminal: never a success, never a model-written report.
         stopped = budget.stop or stop

@@ -8,7 +8,12 @@ from typing import Literal
 
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.exceptions import ConfigurationError, GatewayRefusedError
+from nakama_kun.ai.task_credential import (
+    CredentialIssuerSettings,
+    current_task_credential,
+)
 from nakama_kun.ai.task_label import current_task_label
+from nakama_kun.secret_file import resolve_secret
 
 
 @dataclass(frozen=True)
@@ -28,6 +33,7 @@ class ProviderPreset:
 OPENROUTER = "openrouter"
 OPENAI = "openai"
 DEFAULT_PROVIDER = OPENROUTER
+CREDENTIAL_HEADER = "x-agentledger-credential"
 
 PRESETS: dict[str, ProviderPreset] = {
     OPENROUTER: ProviderPreset(
@@ -50,12 +56,12 @@ PRESETS: dict[str, ProviderPreset] = {
     "vllm": ProviderPreset("http://localhost:8000/v1", requires_key=False),
     "lmstudio": ProviderPreset("http://localhost:1234/v1", requires_key=False),
     "agentledger": ProviderPreset(
-        None, requires_key=False, credential_header="x-agentledger-credential"
+        None, requires_key=False, credential_header=CREDENTIAL_HEADER
     ),
     "agentledger-anthropic": ProviderPreset(
         None,
         requires_key=False,
-        credential_header="x-agentledger-credential",
+        credential_header=CREDENTIAL_HEADER,
         wire="anthropic",
     ),
 }
@@ -88,6 +94,24 @@ def get_preset(provider: str) -> ProviderPreset:
     return preset
 
 
+def refusal_from_body(status: int, text: str) -> GatewayRefusedError | None:
+    """The gateway's refusal in an HTTP error answer, or None for any other error."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    code = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(code, str):
+        return None
+    message = _GATEWAY_REFUSALS.get((status, code))
+    if code == "unauthorized" and message and current_task_credential() is not None:
+        message = (
+            "The credential of this task has expired or was revoked. "
+            "Start the task again to get a new one"
+        )
+    return GatewayRefusedError(code, message) if message else None
+
+
 def gateway_refusal(
     settings: AISettings, status: int, text: str
 ) -> GatewayRefusedError | None:
@@ -98,45 +122,135 @@ def gateway_refusal(
     """
     if get_preset(settings.llm_provider).credential_header is None:
         return None
+    return refusal_from_body(status, text)
+
+
+def check_gateway_settings(settings: AISettings) -> None:
+    """Report at startup what would make every gateway call fail.
+
+    Raises:
+        ConfigurationError: A gateway provider has neither a static credential nor a
+            complete credential issuer configuration.
+    """
+    if get_preset(settings.llm_provider).credential_header is None:
+        return
+    issuer = CredentialIssuerSettings()
+    if not issuer.enabled:
+        gateway_headers(settings)
+        return
     try:
-        body = json.loads(text)
-    except ValueError:
-        return None
-    code = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(code, str):
-        return None
-    message = _GATEWAY_REFUSALS.get((status, code))
-    return GatewayRefusedError(code, message) if message else None
+        resolve_secret(issuer.token, issuer.token_file, "NAKAMA_CREDENTIAL_ISSUER_TOKEN")
+    except ValueError as error:
+        raise ConfigurationError(str(error)) from None
+    if not settings.user_label_key or not settings.user_label_key.get_secret_value():
+        raise ConfigurationError(
+            "A credential issuer needs NAKAMA_USER_LABEL_KEY: a user label keyed with "
+            "the credential would change with every task."
+        )
 
 
-def gateway_headers(settings: AISettings) -> dict[str, str]:
-    """Credential header for a gateway provider; empty for every other provider."""
-    header = get_preset(settings.llm_provider).credential_header
-    if header is None:
-        return {}
+def _static_credential(settings: AISettings) -> str:
     credential = settings.agentledger_credential
     if not credential or not credential.get_secret_value():
         raise ConfigurationError(
             f"Provider '{settings.llm_provider}' needs a gateway credential. "
             "Set AGENTLEDGER_CREDENTIAL."
         )
-    return {header: credential.get_secret_value()}
+    return credential.get_secret_value()
+
+
+def gateway_headers(settings: AISettings) -> dict[str, str]:
+    """Credential header for a gateway provider; empty for every other provider.
+
+    Send it per request, never as a client default: a client outlives a task, and
+    with an issuer each task has its own credential. A call outside a task is then
+    refused here; it never falls back to the static credential.
+    """
+    header = get_preset(settings.llm_provider).credential_header
+    if header is None:
+        return {}
+    task = current_task_credential()
+    if task is not None:
+        return {header: task.credential.get_secret_value()}
+    if CredentialIssuerSettings().enabled:
+        raise ConfigurationError(
+            "This gateway call has no task credential: it was made outside a task."
+        )
+    return {header: _static_credential(settings)}
+
+
+def _tool_credential(settings: AISettings) -> str:
+    """The credential for MCP requests of the current task.
+
+    The gateway refuses MCP to a credential scoped to models, so the issuer gives
+    a task a second credential for it. With an issuer the static credential is
+    never used.
+    """
+    task = current_task_credential()
+    if task is not None:
+        if task.tool_credential is None:
+            raise ConfigurationError(
+                "The credential issuer gives no credential for MCP. "
+                "Set NAKAMA_ISSUER_MCP=true there."
+            )
+        return task.tool_credential.get_secret_value()
+    if CredentialIssuerSettings().enabled:
+        raise ConfigurationError(
+            "This tool call has no task credential: it was made outside a task."
+        )
+    secret = settings.agentledger_credential
+    credential = secret.get_secret_value() if secret else ""
+    if not credential:
+        raise ConfigurationError(
+            "Tool calls through the gateway need a credential. Set AGENTLEDGER_CREDENTIAL."
+        )
+    return credential
+
+
+def hashed_user(settings: AISettings, user: str, credential: str | None = None) -> str:
+    """The user as the gateway sees it.
+
+    Keyed, because chat user ids are short enough to guess: with
+    ``NAKAMA_USER_LABEL_KEY``, else with *credential*, by default the one of
+    ``gateway_headers``.
+    """
+    secret = settings.user_label_key
+    key = secret.get_secret_value() if secret else ""
+    if not key:
+        key = credential or next(iter(gateway_headers(settings).values()))
+    digest = hmac.new(key.encode(), f"nakama-user:{user}".encode(), hashlib.sha256)
+    return digest.hexdigest()[:32]
+
+
+def _label_headers(settings: AISettings, credential: str) -> dict[str, str]:
+    """Labels of the current task; empty outside a task.
+
+    The gateway stores labels unmasked, so the user leaves only as a hash.
+    """
+    label = current_task_label()
+    if label is None:
+        return {}
+    return {
+        "x-agentledger-session": label.task_id,
+        "x-agentledger-user": hashed_user(settings, label.user, credential),
+    }
 
 
 def gateway_label_headers(settings: AISettings) -> dict[str, str]:
     """Labels of the current task for a gateway provider; empty for every other.
 
-    Send them per request: a provider outlives a task. The gateway stores labels
-    unmasked, so the user leaves only as a hash, keyed with the credential
-    because chat user ids are short enough to guess.
+    Send them per request: a provider outlives a task.
     """
-    label = current_task_label()
     credentials = gateway_headers(settings)
-    if label is None or not credentials:
-        return {}
-    key = next(iter(credentials.values())).encode()
-    user = hmac.new(key, f"nakama-user:{label.user}".encode(), hashlib.sha256)
-    return {
-        "x-agentledger-session": label.task_id,
-        "x-agentledger-user": user.hexdigest()[:32],
-    }
+    return _label_headers(settings, next(iter(credentials.values()))) if credentials else {}
+
+
+def tool_gateway_headers() -> dict[str, str]:
+    """Credential and task labels for one MCP request through the gateway.
+
+    Independent of ``LLM_PROVIDER``. The settings are read on every call, so a
+    replaced credential takes effect at once.
+    """
+    settings = AISettings()
+    credential = _tool_credential(settings)
+    return {CREDENTIAL_HEADER: credential, **_label_headers(settings, credential)}

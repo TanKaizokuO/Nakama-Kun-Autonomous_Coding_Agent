@@ -75,7 +75,9 @@ holds the goal (truncated to 500 characters, needed to match later goals), a pla
 observed changed paths, the tools that succeeded, and a one-line evidence summary such as
 `completed; 2 file(s) changed; latest validation passed (exit 0)`. It never holds file contents, tool output or
 model prose. Repeating an identical goal and outcome raises that record's frequency instead of adding a row.
-Failure records written by the legacy reviewer path are unchanged. Read-only (retrieval) runs are not persisted.
+A failure record from the reviewer path is written only for a failed command or missing required artifacts.
+Read-only (retrieval) runs are not persisted. Provenance, the write policy and purge are described in
+[SECURITY.md](SECURITY.md#context-and-memory-integrity).
 
 **Workspace scope.** Every success and failure row and every vector document carries an opaque `workspace_id`
 (a truncated SHA-256 of the resolved workspace path; the path itself is not stored). Retrieval filters on it in

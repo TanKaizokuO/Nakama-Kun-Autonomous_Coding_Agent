@@ -100,6 +100,16 @@ Nakama-kun follows a strict layered architecture to prevent circular dependencie
 5. **AI Integration Layer (`ai/`)**: Declares standard provider contracts (`interfaces.py`), implements target endpoints (`OpenAICompatibleProvider` and `AnthropicProvider`, chosen by `factory.py`), and encapsulates chat message compilation.
 6. **Infrastructure Layer (`rag/`, `memory/`, `safety/`, `tools/`)**: Lower-level primitives supplying filesystem access, vector storage, human-in-the-loop validation, and SQL database read/write.
 
+### Remote core tools
+
+By default the core tools run in the agent process. With `NAKAMA_TOOLS_URL` set, [build_default_registry](../src/nakama_kun/tools/__init__.py) registers proxies from [remote.py](../src/nakama_kun/tools/remote.py) with the same names and schemas:
+
+```
+agent (ToolRouter, RemoteTool) --MCP over HTTP--> AgentLedger gateway --> tool server (core tools) --> workspace
+```
+
+The [tool server](../src/nakama_kun/tool_server/server.py) reuses the classes in `tools/core` and returns the write fingerprints that verification needs. See [SECURITY.md](SECURITY.md#remote-core-tools).
+
 ---
 
 ## 3. Cognitive Workflow: The LangGraph State Machine
@@ -145,6 +155,13 @@ The central repository of data propagated across nodes is defined by `AgentState
 - **Physical Verification**: `verification_report` containing disk validation facts and `evidence_store` containing structured execution artifacts.
 - **Planner Retry Memory**: `retry_memory` maps failures, rejections, and previous attempts to avoid loops.
 - **Routing & Status**: `status` (planning, executing, reviewing, done, failed), `active_agent`, `agent_outputs`, `agent_metrics`, and `reviewer_route` (rejection target routing: `coder` or `planner`).
+
+### Context and memory integrity
+
+Untrusted text is wrapped by `security/provenance.py` at the point where a prompt is built. Long-term memory
+has one write path (`MemoryManager`), guarded by `memory/policy.py`, and recall reads the verified SQLite
+rows that the vector store points to. `memory/trace.py` backs `nakama_kun memory records` and `purge`.
+Details and limits: [SECURITY.md](SECURITY.md#context-and-memory-integrity).
 
 ---
 

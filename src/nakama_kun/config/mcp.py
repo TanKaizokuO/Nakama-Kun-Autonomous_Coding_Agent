@@ -6,18 +6,49 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from nakama_kun.config import find_env_file
+from nakama_kun.config.tools import (
+    ENV_TOOLS_URL,
+    check_http_url,
+    remote_tools_enabled,
+    remote_tools_url,
+    url_origin,
+)
 
 
 class MCPServerConfig(BaseModel):
-    """Pydantic model representing stdio configuration for an external MCP server."""
+    """An external MCP server: a subprocess (``command``) or an HTTP endpoint (``url``)."""
 
-    command: str
+    command: str | None = None
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] | None = None
+    # Streamable HTTP endpoint, instead of ``command``.
+    url: str | None = None
+    # Fixed headers sent to ``url``, for example an authorization header.
+    headers: dict[str, str] | None = None
+    # ``url`` is a route of the AgentLedger gateway: send the gateway credential and
+    # the task labels. Accepted only for the origin of NAKAMA_TOOLS_URL.
+    gateway: bool = False
+
+    @model_validator(mode="after")
+    def _one_transport(self) -> MCPServerConfig:
+        if bool(self.command) == bool(self.url):
+            raise ValueError("exactly one of 'command' and 'url' is required")
+        if self.url is None:
+            if self.gateway or self.headers:
+                raise ValueError("'gateway' and 'headers' need a 'url'")
+            return self
+        check_http_url(self.url, "'url'")
+        if self.gateway:
+            # Server files can come from the repository being worked on, so they
+            # must not choose who receives the credential.
+            tools_url = remote_tools_url()
+            if tools_url is None or url_origin(tools_url) != url_origin(self.url):
+                raise ValueError(f"a 'gateway' url must have the origin of {ENV_TOOLS_URL}")
+        return self
 
 
 class MCPSettings(BaseSettings):
@@ -115,15 +146,9 @@ class MCPSettings(BaseSettings):
                     enabled = yaml_cfg.get("enabled", True)
                     if not enabled:
                         continue
-                    # Override settings if provided in yaml
-                    command = yaml_cfg.get("command") or json_cfg.command
-                    args = yaml_cfg.get("args") or json_cfg.args
-                    env = yaml_cfg.get("env") or json_cfg.env
-                    final_servers[name] = MCPServerConfig(
-                        command=command,
-                        args=args,
-                        env=env
-                    )
+                    merged = self._overlay(name, json_cfg, yaml_cfg)
+                    if merged is not None:
+                        final_servers[name] = merged
                 elif isinstance(yaml_cfg, bool):
                     if not yaml_cfg:
                         continue
@@ -142,17 +167,38 @@ class MCPSettings(BaseSettings):
             enabled = yaml_cfg.get("enabled", True)
             if not enabled:
                 continue
-            command = yaml_cfg.get("command")
-            if command:
-                args = yaml_cfg.get("args") or []
-                env = yaml_cfg.get("env")
-                final_servers[name] = MCPServerConfig(
-                    command=command,
-                    args=args,
-                    env=env
-                )
+            if yaml_cfg.get("command") or yaml_cfg.get("url"):
+                added = self._overlay(name, None, yaml_cfg)
+                if added is not None:
+                    final_servers[name] = added
+
+        if remote_tools_enabled():
+            # The agent then reaches tools only through the gateway: no local
+            # server processes and no direct connections.
+            for name in [n for n, c in final_servers.items() if not c.gateway]:
+                logger.info(f"MCP server '{name}' is off: {ENV_TOOLS_URL} is set.")
+                del final_servers[name]
 
         return final_servers
+
+    @staticmethod
+    def _overlay(
+        name: str, base: MCPServerConfig | None, overlay: dict[str, Any]
+    ) -> MCPServerConfig | None:
+        """*base* with the values an mcp.yaml entry sets; None if the result is invalid."""
+        fields = ("command", "args", "env", "url", "headers", "gateway")
+        changes = {key: overlay[key] for key in fields if overlay.get(key)}
+        values = base.model_dump() if base is not None else {}
+        # An entry that names the other transport replaces the whole definition.
+        if ("url" in changes and values.get("command")) or (
+            "command" in changes and values.get("url")
+        ):
+            values = {}
+        try:
+            return MCPServerConfig.model_validate({**values, **changes})
+        except ValueError as e:
+            logger.warning(f"Skipping invalid server config for '{name}': {e}")
+            return None
 
     def _parse_servers_dict(self, data: dict[str, Any]) -> dict[str, MCPServerConfig]:
         """Helper to extract server configurations from standard or flat JSON dictionaries."""
@@ -170,12 +216,14 @@ class MCPSettings(BaseSettings):
         parsed: dict[str, MCPServerConfig] = {}
         for name, cfg in target.items():
             if isinstance(cfg, dict):
-                if "command" in cfg:
+                if "command" in cfg or "url" in cfg:
                     try:
                         parsed[name] = MCPServerConfig.model_validate(cfg)
                     except Exception as e:
                         logger.warning(f"Skipping invalid server config for '{name}': {e}")
                 else:
-                    logger.warning(f"Skipping server '{name}': 'command' field is missing.")
+                    logger.warning(
+                        f"Skipping server '{name}': 'command' or 'url' field is missing."
+                    )
 
         return parsed

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -133,7 +132,7 @@ class ExperienceRetriever:
             return []
 
         # Retrieve a slightly larger pool to rank
-        n_results = min(limit * 3, available)
+        n_results = available  # unverified hits are dropped below and must not crowd out verified ones
         results = self.collection_successes.query(
             query_texts=[query], n_results=n_results, where=self._scope()
         )
@@ -141,7 +140,7 @@ class ExperienceRetriever:
         if not results or "ids" not in results or not results["ids"] or not results["ids"][0]:
             return []
 
-        # Get all successes from SQLite to calculate frequency
+        # SQLite is the source of truth; it also gives the frequencies
         try:
             all_successes = self.store.get_successes(self.workspace_id)
         except Exception as e:
@@ -152,34 +151,24 @@ class ExperienceRetriever:
         for s in all_successes:
             g = s.goal.lower().strip()
             goal_freqs[g] = goal_freqs.get(g, 0) + getattr(s, "success_frequency", 0) + 1
+        verified = {t.record_id: t for t in all_successes if t.is_verified}
+
         now = datetime.now(UTC)
 
         scored_tasks = []
         ids = results["ids"][0]
         distances = (results.get("distances") or [[]])[0]
-        metadatas = (results.get("metadatas") or [[]])[0]
 
         for i in range(len(ids)):
-            meta = metadatas[i]
-            dist = distances[i] if i < len(distances) else 1.0
-
-            try:
-                task = SuccessfulTask(
-                    goal=str(meta["goal"]),
-                    plan_summary=str(meta["plan_summary"]),
-                    files_changed=json.loads(str(meta["files_changed"])),
-                    tools_used=json.loads(str(meta["tools_used"])),
-                    outcome=str(meta["outcome"]),
-                    timestamp=datetime.fromisoformat(str(meta["timestamp"])),
-                )
-            except Exception as e:
-                logger.warning(f"Retriever: Failed to rebuild task from metadata: {e}")
+            task = verified.get(ids[i])
+            if task is None:
                 continue
 
             if self._is_expired(task.timestamp):
                 continue
 
             # 1. Semantic Similarity
+            dist = distances[i] if i < len(distances) else 1.0
             sim_score = 1.0 / (1.0 + dist)
 
             # 2. Recency Score (7-day half life decay)
@@ -203,7 +192,7 @@ class ExperienceRetriever:
         if available == 0:
             return []
 
-        n_results = min(limit * 3, available)
+        n_results = available
         results = self.collection_failures.query(
             query_texts=[query], n_results=n_results, where=self._scope()
         )
@@ -221,33 +210,23 @@ class ExperienceRetriever:
         for f in all_failures:
             g = f.goal.lower().strip()
             goal_freqs[g] = goal_freqs.get(g, 0) + getattr(f, "failure_frequency", 0) + 1
+        verified = {f.record_id: f for f in all_failures if f.is_verified}
+
         now = datetime.now(UTC)
 
         scored_failures = []
         ids = results["ids"][0]
         distances = (results.get("distances") or [[]])[0]
-        metadatas = (results.get("metadatas") or [[]])[0]
 
         for i in range(len(ids)):
-            meta = metadatas[i]
-            dist = distances[i] if i < len(distances) else 1.0
-
-            try:
-                failure = FailureRecord(
-                    goal=str(meta["goal"]),
-                    attempted_actions=json.loads(str(meta["attempted_actions"])),
-                    failure_type=str(meta["failure_type"]),
-                    failure_message=str(meta["failure_message"]),
-                    resolution=str(meta["resolution"]),
-                    timestamp=datetime.fromisoformat(str(meta["timestamp"])),
-                )
-            except Exception as e:
-                logger.warning(f"Retriever: Failed to rebuild failure from metadata: {e}")
+            failure = verified.get(ids[i])
+            if failure is None:
                 continue
 
             if self._is_expired(failure.timestamp):
                 continue
 
+            dist = distances[i] if i < len(distances) else 1.0
             sim_score = 1.0 / (1.0 + dist)
             elapsed_seconds = (now - failure.timestamp).total_seconds()
             recency_score = 1.0 / (1.0 + elapsed_seconds / (7.0 * 86400.0))
@@ -288,16 +267,23 @@ class ExperienceRetriever:
 
         # 3. Fetch similar resolutions semantically matching the goal
         resolutions: list[str] = []
+        try:
+            allowed = {
+                f.resolution_record_id: f.resolution
+                for f in self.store.get_failures(self.workspace_id)
+                if f.is_verified and f.resolution
+            }
+        except Exception as e:
+            logger.warning(f"Retriever: Failed to fetch failures for resolutions: {e}")
+            allowed = {}
         res_available = self._scoped_count(self.collection_resolutions)
         if res_available > 0:
-            n_res = min(3, res_available)
+            n_res = res_available
             res_results = self.collection_resolutions.query(
                 query_texts=[goal], n_results=n_res, where=self._scope()
             )
-            if res_results and "metadatas" in res_results and res_results["metadatas"] and res_results["metadatas"][0]:
-                for meta in res_results["metadatas"][0]:
-                    if "resolution" in meta:
-                        resolutions.append(str(meta["resolution"]))
+            if res_results and res_results.get("ids"):
+                resolutions = [allowed[i] for i in res_results["ids"][0] if i in allowed][:3]
 
         # Also pull resolutions from matched failures if not already added
         for f in failures:

@@ -10,6 +10,7 @@ from nakama_kun.agents.prompts import PLANNER_AGENT_PROMPT
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.plan import parse_plan
 from nakama_kun.rag import get_retriever
+from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.workspace.context import WorkspaceContextBuilder
 
 
@@ -57,6 +58,12 @@ def render_retry_context(memory: Mapping[str, Any]) -> list[str]:
         "\nEarlier Reviewer Feedback:",
         _bullets(list(memory.get("reviewer_feedback", []))[:-1]),
     ]
+
+
+def _labelled_retry_context(memory: dict[str, Any]) -> list[str]:
+    """Retry history quotes tool and validation output, so it goes in as untrusted data."""
+    lines = render_retry_context(memory)
+    return [wrap_untrusted("\n".join(lines), "retry history")] if lines else []
 
 
 class PlannerAgent(BaseAgent):
@@ -170,7 +177,8 @@ class PlannerAgent(BaseAgent):
             system_prompt += f"\n\n{tool_summary}"
 
         if workspace_context:
-            system_prompt += f"\n\n### Workspace Context\n{workspace_context}"
+            labelled = wrap_untrusted(workspace_context, "repo:workspace_summary")
+            system_prompt += f"\n\n### Workspace Context\n{labelled}"
         if rag_context:
             system_prompt += f"\n\n{rag_context}"
         if experience_context:
@@ -187,7 +195,7 @@ class PlannerAgent(BaseAgent):
                 "Your previous plan failed to meet requirements. Please refine it.",
                 f"Original Goal: {goal}",
                 f"Reviewer Feedback: {feedback}",
-                *render_retry_context(state.get("retry_memory") or {}),
+                *_labelled_retry_context(state.get("retry_memory") or {}),
                 "\nPlease refine the plan to address the feedback and failures.",
             ]
             user_prompt = "\n".join(refinement_prompt)
@@ -230,7 +238,12 @@ class PlannerAgent(BaseAgent):
         created_artifacts = list(state.get("created_artifacts", [])) if feedback else []
         missing_artifacts = [a for a in required_artifacts if a not in created_artifacts]
 
+        untrusted = set(state.get("untrusted_sources") or [])
+        kinds = (("repo", workspace_context), ("rag", rag_context), ("memory", experience_context))
+        untrusted.update(kind for kind, text in kinds if text)
+
         return {
+            "untrusted_sources": sorted(untrusted),
             "plan": plan,
             "required_artifacts": required_artifacts,
             "created_artifacts": created_artifacts,

@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 
 from nakama_kun.memory.manager import MemoryManager
-from nakama_kun.memory.models import FailureRecord, SuccessfulTask, UserPreference
+from nakama_kun.memory.models import (
+    FailureRecord,
+    Provenance,
+    SuccessfulTask,
+    UserPreference,
+)
+from nakama_kun.memory.policy import DISK_FINGERPRINT, FAILED_COMMAND
 from nakama_kun.memory.sqlite_store import SQLiteMemoryStore
 from nakama_kun.orchestration.nodes import make_reviewer_node
 from nakama_kun.orchestration.state import AgentState
@@ -98,6 +104,7 @@ def test_memory_manager_deduplication(manager: MemoryManager, store: SQLiteMemor
         files_changed=["file1.py"],
         tools_used=["tool1"],
         outcome="Finished",
+        provenance=Provenance(source="test", verification=DISK_FINGERPRINT),
     )
     # Save exact duplicate
     manager.save_successful_task(
@@ -106,6 +113,7 @@ def test_memory_manager_deduplication(manager: MemoryManager, store: SQLiteMemor
         files_changed=["file1.py"],
         tools_used=["tool1"],
         outcome="Finished",
+        provenance=Provenance(source="test", verification=DISK_FINGERPRINT),
     )
     assert len(store.get_successes()) == 1
 
@@ -116,6 +124,7 @@ def test_memory_manager_deduplication(manager: MemoryManager, store: SQLiteMemor
         failure_type="QA_REJECTION",
         failure_message="Missing file",
         resolution="Re-run",
+        provenance=Provenance(source="test", verification=FAILED_COMMAND),
     )
     # Save exact duplicate failure_message + goal
     manager.save_failure_record(
@@ -124,6 +133,7 @@ def test_memory_manager_deduplication(manager: MemoryManager, store: SQLiteMemor
         failure_type="QA_REJECTION",
         failure_message="Missing file",
         resolution="Re-run",
+        provenance=Provenance(source="test", verification=FAILED_COMMAND),
     )
     assert len(store.get_failures()) == 1
 

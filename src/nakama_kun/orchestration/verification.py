@@ -24,6 +24,7 @@ from opaque character counts.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from nakama_kun.config.tools import remote_tools_enabled
 from nakama_kun.orchestration.test_parser import parse_test_results
 from nakama_kun.tools.safety import is_within_workspace
 
@@ -533,6 +535,36 @@ def _read_file_artifact(
     ), was_known
 
 
+def _resolve_in(path: str, workspace_root: str) -> Path:
+    return Path(path) if Path(path).is_absolute() else Path(workspace_root) / path
+
+
+def _remote_file_artifact(
+    path: str, arguments: dict[str, Any] | str, snapshot: Any
+) -> FileArtifact:
+    """A written file as the tool server reported it; nothing is read here.
+
+    The content comes from the call's arguments, and only if its hash is the one
+    the server computed from its disk after the write.
+    """
+    after = snapshot.get("after") if isinstance(snapshot, dict) else None
+    if not isinstance(after, dict) or after.get("exists") is not True:
+        return FileArtifact(
+            path=path, exists=False, content_snippet="[not confirmed by the tool server]", size_bytes=0
+        )
+    content = arguments.get("content") if isinstance(arguments, dict) else None
+    if isinstance(content, str):
+        raw = content.encode("utf-8", errors="replace")
+        if hashlib.sha256(raw).hexdigest() == after.get("sha256"):
+            return FileArtifact(path=path, exists=True, content_snippet=content, size_bytes=len(raw))
+    return FileArtifact(
+        path=path,
+        exists=True,
+        content_snippet="[content on the tool server differs from the call's arguments]",
+        size_bytes=0,
+    )
+
+
 def _snapshot_workspace(workspace_root: str, max_files: int = 200) -> list[str]:
     """Walk workspace and return a sorted list of relative file paths."""
     root = Path(workspace_root)
@@ -573,6 +605,8 @@ class VerificationLayer:
 
     def __init__(self, workspace_root: str | None = None) -> None:
         self._workspace_root = workspace_root or os.getcwd()
+        # The files are on a tool server: use what it reported, not the local disk.
+        self._remote = remote_tools_enabled()
 
     def run(self, state: AgentState) -> VerificationReport:
         """Produce a :class:`VerificationReport` from the current agent state."""
@@ -584,6 +618,12 @@ class VerificationLayer:
         command_results: list[CommandResult] = []
 
         seen_paths: set[str] = set()
+        last_writes: dict[str, dict[str, Any]] = {}
+        if self._remote:
+            for entry in tool_results:
+                if entry.get("tool") == "write_file" and entry.get("write_snapshot"):
+                    for path in _extract_paths_from_arguments(entry.get("arguments", {})):
+                        last_writes[path] = entry
 
         for entry in tool_results:
             tool_name: str = entry.get("tool", "")
@@ -611,9 +651,19 @@ class VerificationLayer:
                     seen_paths.add(path)
                     # A file that existed before the write (per the snapshot
                     # captured at the write boundary) was modified, not created.
-                    artifact, was_known = _read_file_artifact(
-                        path, self._workspace_root, {path} if existed_before else set()
-                    )
+                    if self._remote:
+                        # Report the last write of the path, as reading it back would.
+                        last = last_writes.get(path, entry)
+                        artifact = _remote_file_artifact(
+                            str(_resolve_in(path, self._workspace_root)),
+                            last.get("arguments", {}),
+                            last.get("write_snapshot"),
+                        )
+                        was_known = existed_before
+                    else:
+                        artifact, was_known = _read_file_artifact(
+                            path, self._workspace_root, {path} if existed_before else set()
+                        )
                     if was_known:
                         files_modified.append(artifact)
                     else:
@@ -637,7 +687,11 @@ class VerificationLayer:
                         if Path(path).is_absolute()
                         else Path(self._workspace_root) / path
                     )
-                    exists = is_within_workspace(resolved, self._workspace_root) and resolved.exists()
+                    exists = (
+                        success
+                        if self._remote
+                        else is_within_workspace(resolved, self._workspace_root) and resolved.exists()
+                    )
                     existence_checks.append(ExistenceCheck(path=str(resolved), exists=exists))
                     logger.debug(
                         f"[Verification] read_file: path={resolved} exists={exists}"
@@ -667,13 +721,15 @@ class VerificationLayer:
                     existence_checks.append(
                         ExistenceCheck(
                             path=str(resolved),
-                            exists=is_within_workspace(resolved, self._workspace_root)
+                            exists=success
+                            if self._remote
+                            else is_within_workspace(resolved, self._workspace_root)
                             and resolved.exists(),
                         )
                     )
 
         # Workspace snapshot
-        workspace_snapshot = _snapshot_workspace(self._workspace_root)
+        workspace_snapshot = [] if self._remote else _snapshot_workspace(self._workspace_root)
 
         # Build summary line
         n_created = len(files_created)
