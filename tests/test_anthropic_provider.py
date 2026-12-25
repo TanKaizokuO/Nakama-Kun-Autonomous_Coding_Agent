@@ -60,6 +60,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "LLM_SUPPORTS_TOOLS",
+        "LLM_TIMEOUT_S",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
@@ -147,6 +148,18 @@ def _provider(**values: Any) -> Any:
 
 def _call(call_id: str, path: str) -> ToolCall:
     return ToolCall(id=call_id, function={"name": "read_file", "arguments": {"path": path}})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("value", "seconds"), [(None, 60.0), ("600", 600.0)])
+async def test_a_request_waits_as_long_as_configured(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, value: str | None, seconds: float
+) -> None:
+    if value:
+        monkeypatch.setenv("LLM_TIMEOUT_S", value)
+    await _provider(**GATEWAY).generate(MSGS)
+
+    assert server.requests[0].extensions["timeout"]["read"] == seconds
 
 
 @pytest.mark.anyio

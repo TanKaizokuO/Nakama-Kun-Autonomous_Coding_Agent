@@ -42,6 +42,11 @@ class AISettings(BaseSettings):
         default=None, validation_alias="LLM_SUPPORTS_TOOLS"
     )
 
+    # How long the provider may stay silent. A local model on a CPU can need minutes.
+    llm_timeout_s: float = Field(
+        default=60.0, gt=0, allow_inf_nan=False, validation_alias="LLM_TIMEOUT_S"
+    )
+
     @field_validator("llm_provider")
     @classmethod
     def _normalize_provider(cls, value: str) -> str:
