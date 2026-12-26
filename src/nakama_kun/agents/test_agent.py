@@ -6,6 +6,7 @@ from loguru import logger
 
 from nakama_kun.agents.base import BaseAgent
 from nakama_kun.agents.models import TestExecutionReport, parse_test_report
+from nakama_kun.agents.refusals import RefusedCalls
 from nakama_kun.ai.models.message import Message
 from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools import ToolRegistry, ToolRouter
@@ -57,8 +58,12 @@ class TestAgent(BaseAgent):
         new_messages: list[Message] = []
         new_tool_results: list[dict[str, Any]] = []
 
+        refused = RefusedCalls(self.name, state)
+
         round_idx = 1
         for round_idx in range(1, max_rounds + 1):
+            if refused.limit_reached:
+                break
             logger.info(f"[TestAgent] Test Round {round_idx}/{max_rounds}...")
             current_messages = messages + new_messages
 
@@ -69,6 +74,12 @@ class TestAgent(BaseAgent):
             except Exception as e:
                 logger.warning(f"[TestAgent] Chat call failed: {e}")
                 break
+
+            # The gateway took a refused call out of the reply: the model has not finished.
+            if reason := getattr(response, "refused_call", None):
+                logger.warning(f"[TestAgent] Gateway refused a tool call: {reason}")
+                new_messages.append(refused.note(reason))
+                continue
 
             if response.finish_reason == "stop" or not response.tool_calls:
                 new_messages.append(Message(role="assistant", content=response.content or ""))
@@ -125,6 +136,11 @@ class TestAgent(BaseAgent):
                     )
                 )
 
+        stopped = refused.stop_reason()
+        if stopped:
+            logger.warning(f"[TestAgent] {stopped}")
+            new_messages.append(Message(role="assistant", content=stopped))
+
         # After tool execution, compile structured report via LLM
         final_prompt = (
             "Tests execution rounds complete. Summarize all test results (passed, failed, skipped, errors) "
@@ -152,8 +168,9 @@ class TestAgent(BaseAgent):
 
         history_entry = {
             "agent": self.name,
-            "thought": f"Ran test agent loop. Results: {report.passed} passed, {report.failed} failed.",
-            "handoff": report.model_dump(),
+            "thought": f"Ran test agent loop. Results: {report.passed} passed, {report.failed} failed."
+            + (f" {stopped}" if stopped else ""),
+            "handoff": {**report.model_dump(), **refused.handoff()},
         }
 
         # Conforming to contract: return structured outputs only

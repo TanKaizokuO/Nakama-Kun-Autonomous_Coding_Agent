@@ -32,6 +32,7 @@ from nakama_kun.ai.providers.presets import (
     gateway_label_headers,
     gateway_refusal,
     get_preset,
+    refused_call,
 )
 
 
@@ -291,6 +292,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 finish_reason=response.choices[0].finish_reason,
                 latency=latency,
                 tool_calls=internal_tool_calls or None,
+                refused_call=refused_call(self.settings, response),
             )
 
     async def generate_stream(

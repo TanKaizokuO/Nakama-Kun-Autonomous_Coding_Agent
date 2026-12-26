@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -293,3 +294,94 @@ def test_supervisor_fallback_matches_retrieval_task_type_case_insensitively(task
         {"goal": "Where is X defined?", "active_agent": "RetrieverAgent", "task_type": task_type}, []
     )
     assert decision.next_agents == ["ReviewerAgent"]
+
+
+def test_registry_names_only_tools_that_an_agent_uses(tmp_path: Path) -> None:
+    """The supervisor plans with this list, so a tool that never runs misleads it."""
+    from nakama_kun.tools import build_default_registry
+
+    registered = {s["function"]["name"] for s in build_default_registry(str(tmp_path)).all_schemas()}
+    access = {a.name: set(a.tool_access) for a in AgentCapabilityRegistry().list_agents()}
+
+    # Only these two have a tool loop.
+    for name in ("CoderAgent", "TestAgent"):
+        assert {"read_file", "write_file", "list_files", "search_files", "run_command"} == access.pop(name)
+    assert {"read_file", "write_file", "list_files", "search_files", "run_command"} <= registered
+    assert not any(access.values()), access
+
+
+def _after_empty_search(*earlier: str, files: list[str] | None = None) -> dict[str, object]:
+    from nakama_kun.agents.models import RetrievalPackage
+
+    agents = [*earlier, "RetrieverAgent"]
+    return {
+        "goal": "Fix the typo in the greeting in app.py.",
+        "task_type": "MODIFICATION",
+        "active_agent": "RetrieverAgent",
+        "retrieval_package": RetrievalPackage(retrieved_files=files or []),
+        "agent_history": [{"agent": a, "thought": "", "handoff": {}} for a in agents],
+    }
+
+
+def _supervisor(next_agents: list[str], status: str) -> SupervisorAgent:
+    chat_service = MagicMock()
+    chat_service.provider.generate = AsyncMock(return_value=_make_ai_response(json.dumps(
+        {"rationale": "r", "next_agents": next_agents, "delegations": [], "status": status}
+    )))
+    return SupervisorAgent(chat_service)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("earlier", [(), ("PlannerAgent",)])
+@pytest.mark.parametrize(
+    ("next_agents", "status"),
+    [
+        (["RetrieverAgent"], "executing"),
+        (["final_response"], "failed"),
+        (["final_response"], "done"),
+        ([], "executing"),
+    ],
+)
+async def test_empty_search_leads_to_the_coder(
+    earlier: tuple[str, ...], next_agents: list[str], status: str
+) -> None:
+    supervisor = _supervisor(next_agents, status)
+
+    result = await supervisor.plan(_after_empty_search(*earlier))
+
+    assert result["agent_history"][0]["handoff"]["next_agents"] == ["CoderAgent"]
+    assert result["status"] == "executing"
+    assert result["supervisor_telemetry"]["delegation_history"][-1]["agent"] == "CoderAgent"
+    prompt = supervisor.chat_service.provider.generate.await_args.args[0][1].content
+    assert "the same search finds nothing again" in prompt
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("state", "next_agent", "status"),
+    [
+        # The supervisor chose another agent itself.
+        (_after_empty_search(), "PlannerAgent", "executing"),
+        # Something was found.
+        (_after_empty_search(files=["app.py"]), "final_response", "done"),
+        # An agent has worked since: the task may end, so there is no endless loop.
+        (_after_empty_search("CoderAgent"), "final_response", "failed"),
+        (_after_empty_search("SecurityAgent"), "final_response", "done"),
+    ],
+)
+async def test_other_decisions_stay_as_they_are(
+    state: dict[str, object], next_agent: str, status: str
+) -> None:
+    result = await _supervisor([next_agent], status).plan(state)
+
+    assert result["agent_history"][0]["handoff"]["next_agents"] == [next_agent]
+    assert result["status"] == status
+
+
+@pytest.mark.anyio
+async def test_step_limits_come_before_the_empty_search_rule() -> None:
+    state = {**_after_empty_search(), "retry_count": 3}
+
+    result = await _supervisor(["RetrieverAgent"], "executing").plan(state)
+
+    assert result["agent_history"][0]["handoff"]["next_agents"] == ["final_response"]
