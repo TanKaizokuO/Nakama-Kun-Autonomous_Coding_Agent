@@ -68,6 +68,41 @@ def test_search_skips_secret_files(repo: Path) -> None:
     assert SECRET not in (result.output or "")
 
 
+def test_search_counts_withheld_credential_files_without_naming_them(repo: Path) -> None:
+    for query in ("CANARY", "hello"):  # without and with a match
+        result = asyncio.run(SearchFilesTool(str(repo)).execute(query=query))
+        # The link notes.txt points to .env and is not a file of its own.
+        assert result.metadata == {"withheld_credential_files": len(SECRET_FILES)}
+        output = result.output or ""
+        assert f"Withheld {len(SECRET_FILES)} credential file(s)" in output
+        assert not [rel for rel in (*SECRET_FILES, "notes.txt") if rel in output or Path(rel).name in output]
+
+
+def test_the_match_limit_does_not_cut_the_withheld_count(repo: Path) -> None:
+    (repo / "a.txt").write_text("hello\n" * 80)
+    result = asyncio.run(SearchFilesTool(str(repo)).execute(query="hello"))
+    assert (result.output or "").count("a.txt:") == 50
+    assert "app.py:" not in (result.output or "")
+    assert result.metadata == {"withheld_credential_files": len(SECRET_FILES)}
+
+
+def test_a_search_counts_only_below_its_own_path(repo: Path) -> None:
+    result = asyncio.run(SearchFilesTool(str(repo)).execute(query="x", path="certs"))
+    assert result.metadata == {"withheld_credential_files": 1}
+
+
+def test_search_in_a_clean_repository_records_nothing(tmp_path: Path) -> None:
+    for rel in (
+        "app.py", ".gitignore", ".git/config", ".git/refs/heads/secret-fix", ".venv/lib/cacert.pem",
+        "node_modules/x/private.js", "pkg/__pycache__/secrets.pyc", ".mypy_cache/secrets.data.json",
+    ):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("hello\n")
+    result = asyncio.run(SearchFilesTool(str(tmp_path)).execute(query="hello"))
+    assert result.metadata == {}
+    assert result.output == "Found 1 match(es) for 'hello':\napp.py:1: hello"
+
+
 def test_indexer_uses_the_shared_definition(repo: Path) -> None:
     indexer = object.__new__(Indexer)
     indexer.workspace_root = repo

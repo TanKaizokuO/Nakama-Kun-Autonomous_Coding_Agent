@@ -16,7 +16,7 @@ from nakama_kun.ai.exceptions import GatewayRefusedError
 from nakama_kun.tools.core.list_files import ListFilesTool
 from nakama_kun.tools.core.read_file import ReadFileTool
 from nakama_kun.tools.core.run_command import RunCommandTool
-from nakama_kun.tools.core.search_files import SearchFilesTool
+from nakama_kun.tools.core.search_files import SearchFilesTool, withheld_record
 from nakama_kun.tools.core.write_file import WriteFileTool
 from nakama_kun.tools.interfaces import BaseTool, ToolResult
 
@@ -183,6 +183,8 @@ def _to_tool_result(name: str, result: CallToolResult) -> ToolResult:
         snapshot = _checked_snapshot(raw_metadata.get("write_snapshot"))
         if snapshot is not None:
             metadata["write_snapshot"] = snapshot
+    if name == SearchFilesTool.name and isinstance(raw_metadata, dict):
+        metadata.update(withheld_record(raw_metadata))
     return ToolResult(
         success=data["success"],
         output=output if isinstance(output, str) else None,

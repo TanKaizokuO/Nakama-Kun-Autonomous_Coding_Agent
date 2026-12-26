@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+from mcp.types import CallToolResult
 from pydantic import SecretStr
 from tool_server_support import (
     CREDENTIAL,
@@ -39,8 +40,10 @@ from nakama_kun.tools import ToolRouter, build_default_registry
 from nakama_kun.tools.registry import ToolRegistry
 from nakama_kun.tools.remote import (
     CORE_TOOLS,
+    RESULT_SCHEMA,
     RemoteTool,
     RemoteToolSession,
+    _to_tool_result,
     remote_core_tools,
 )
 
@@ -134,6 +137,39 @@ async def test_the_router_does_not_look_at_a_local_file_of_the_same_name(
     before = result.metadata["write_snapshot"]["before"]
     assert before == {"exists": True, "sha256": hashlib.sha256(b"x = 1\n").hexdigest()}
     assert (dirs[1] / "app.py").read_text(encoding="utf-8") == "the agent's own file\n"
+
+
+@pytest.mark.anyio
+async def test_a_search_brings_the_count_of_withheld_credential_files(dirs: tuple[Path, Path]) -> None:
+    async with _remote(dirs) as remote:
+        clean = await remote.router.dispatch("search_files", {"query": "x"})
+        (remote.workspace / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+        found = await remote.router.dispatch("search_files", {"query": "x"})
+
+    assert clean.metadata == {}
+    assert found.metadata == {"withheld_credential_files": 1}
+    assert "Withheld 1 credential file(s)" in (found.output or "")
+    assert ".env" not in (found.output or "")
+
+
+@pytest.mark.parametrize("sent", [0, -1, True, "1", 1.0, [".env"], None])
+def test_a_withheld_count_that_is_not_a_positive_integer_is_dropped(sent: Any) -> None:
+    data = {
+        "schema": RESULT_SCHEMA, "success": True, "output": "x", "error": None,
+        "metadata": {"withheld_credential_files": sent, "names": [".env"]},
+    }
+    result = CallToolResult(content=[], structuredContent=data, isError=False)
+    assert _to_tool_result("search_files", result).metadata == {}
+
+
+def test_only_a_search_can_bring_a_withheld_count() -> None:
+    data = {
+        "schema": RESULT_SCHEMA, "success": True, "output": "x", "error": None,
+        "metadata": {"withheld_credential_files": 2},
+    }
+    result = CallToolResult(content=[], structuredContent=data, isError=False)
+    assert _to_tool_result("read_file", result).metadata == {}
+    assert _to_tool_result("search_files", result).metadata == {"withheld_credential_files": 2}
 
 
 # ── headers ──────────────────────────────────────────────────────────────────

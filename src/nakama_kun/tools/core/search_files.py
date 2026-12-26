@@ -14,6 +14,30 @@ from nakama_kun.tools.safety import assert_within_workspace, is_within_workspace
 # Hard cap on matches returned to avoid flooding the context window.
 _MAX_MATCHES = 50
 
+# Metadata key: how many credential files a search left out. Absent when there were none.
+WITHHELD_KEY = "withheld_credential_files"
+
+# Generated or tool-owned trees. A credential-like name in them (a branch called
+# "secret-fix", the certificates of a package) is not a credential file of the project.
+_TOOL_DIRS: frozenset[str] = frozenset(
+    {
+        ".git", ".hg", ".svn", ".venv", "node_modules", "__pycache__", ".cache",
+        ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox",
+    }
+)
+
+
+def withheld_record(metadata: dict[str, Any]) -> dict[str, int]:
+    """The count of withheld credential files as a record to merge, or an empty one.
+
+    Only a positive integer passes, so nothing else a tool server sends under this
+    key, such as a file name, gets into the record.
+    """
+    count = metadata.get(WITHHELD_KEY)
+    if type(count) is not int or count <= 0:
+        return {}
+    return {WITHHELD_KEY: count}
+
 
 class SearchFilesTool(BaseTool):
     """Search for a text pattern across files in the workspace."""
@@ -84,6 +108,8 @@ class SearchFilesTool(BaseTool):
 
             root = Path(self._workspace_root).resolve()
             matches: list[str] = []
+            # Resolved, so a file and the links to it count once.
+            withheld: set[Path] = set()
 
             # rglob does not descend into symlinked directories, but it does yield
             # symlinks themselves. Every candidate is re-checked against the
@@ -96,16 +122,19 @@ class SearchFilesTool(BaseTool):
                     continue
                 if file_path.suffix.lower() in self._SKIP_SUFFIXES:
                     continue
+                parts = file_path.relative_to(root).parts
+                if _TOOL_DIRS.isdisjoint(parts) and is_secret_path(file_path, root):
+                    withheld.add(file_path.resolve())
+                    continue
                 # Skip hidden dirs / venv / cache dirs (relative to the root, so a
                 # workspace that itself lives under a dot-directory still works)
                 if any(
                     part.startswith(".") or part in {"__pycache__", ".venv", "node_modules"}
-                    for part in file_path.relative_to(root).parts
+                    for part in parts
                 ):
                     continue
-
-                if is_secret_path(file_path, root):
-                    continue
+                if len(matches) >= _MAX_MATCHES:
+                    continue  # only the count of withheld files goes on
 
                 try:
                     text = file_path.read_text(encoding="utf-8", errors="replace")
@@ -119,18 +148,27 @@ class SearchFilesTool(BaseTool):
                         if len(matches) >= _MAX_MATCHES:
                             break
 
-                if len(matches) >= _MAX_MATCHES:
-                    break
-
+            metadata = withheld_record({WITHHELD_KEY: len(withheld)})
+            notice = (
+                f"\nWithheld {len(withheld)} credential file(s): not searched and not listed."
+                if withheld
+                else ""
+            )
             if not matches:
                 return ToolResult(
-                    success=True, output=f"No matches found for '{query}'."
+                    success=True,
+                    output=f"No matches found for '{query}'.{notice}",
+                    metadata=metadata,
                 )
 
             header = f"Found {len(matches)} match(es) for '{query}':"
             if len(matches) == _MAX_MATCHES:
                 header += f" (showing first {_MAX_MATCHES})"
 
-            return ToolResult(success=True, output=header + "\n" + "\n".join(matches))
+            return ToolResult(
+                success=True,
+                output=header + notice + "\n" + "\n".join(matches),
+                metadata=metadata,
+            )
         except Exception as exc:
             return ToolResult(success=False, error=str(exc))
