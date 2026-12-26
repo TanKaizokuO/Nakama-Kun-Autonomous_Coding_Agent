@@ -48,7 +48,7 @@ This document catalogs every core tool in Nakama-kun, detailing parameters, sche
   - `query` (string, required): Pattern to scan.
   - `path` (string, optional): Folder path to restrict recursion. Defaults to `.`.
 - **Return Values**: List of match entries matching `file_path:line_number: matched_line` (hard-capped to 50 matches).
-- **Safety Protections**: Skips binary/compressed formats and hidden folders (e.g. `.git`, `.venv`).
+- **Safety Protections**: Skips binary/compressed formats, hidden folders (e.g. `.git`, `.venv`) and credential files (`security/sensitive_paths.py`). When it left out credential files, the output and the metadata field `withheld_credential_files` give their number, never their names, and the record of the call in `tool_results` keeps it. Files in tool folders such as `.git` and `node_modules` are not counted.
 - **Usage Example**:
   `{"query": "class CoderAgent"}`
 

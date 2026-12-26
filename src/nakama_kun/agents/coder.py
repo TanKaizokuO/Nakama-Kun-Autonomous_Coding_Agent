@@ -16,6 +16,7 @@ from nakama_kun.orchestration.goal_satisfaction import (
     retrieval_goal_proven,
 )
 from nakama_kun.tools import ToolRegistry, ToolResult, ToolRouter
+from nakama_kun.tools.core.search_files import withheld_record
 
 
 def parse_coder_handoff(text: str) -> CoderHandoff | None:
@@ -311,7 +312,7 @@ class CoderAgent(BaseAgent):
                 )
                 new_messages.append(tool_result_msg)
 
-                # Record tool results (with the write-boundary snapshot, if any)
+                # Record tool results (with the write-boundary snapshot or the withheld count, if any)
                 tool_record: dict[str, Any] = {
                     "tool": final_name,
                     "arguments": final_arguments,
@@ -321,6 +322,7 @@ class CoderAgent(BaseAgent):
                 }
                 if result.metadata.get("write_snapshot"):
                     tool_record["write_snapshot"] = result.metadata["write_snapshot"]
+                tool_record.update(withheld_record(result.metadata))
                 if failed_attempt is not None:
                     tool_record["failed_attempt"] = failed_attempt
                 new_tool_results.append(tool_record)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,6 +11,7 @@ from nakama_kun.agents.coder import CoderAgent, parse_coder_handoff
 from nakama_kun.agents.executor import ExecutorAgent
 from nakama_kun.agents.planner import PlannerAgent
 from nakama_kun.agents.reviewer import ReviewerAgent, parse_reviewer_handoff
+from nakama_kun.agents.test_agent import TestAgent
 from nakama_kun.ai.models.message import ToolCall
 from nakama_kun.ai.models.response import AIResponse
 from nakama_kun.ai.services.chat_service import ChatService
@@ -18,7 +20,7 @@ from nakama_kun.orchestration.verification import (
     FileArtifact,
     VerificationReport,
 )
-from nakama_kun.tools import ToolRegistry, ToolRouter
+from nakama_kun.tools import SearchFilesTool, ToolRegistry, ToolRouter
 
 
 @pytest.fixture
@@ -141,6 +143,39 @@ async def test_coder_agent_run(mock_chat_service: MagicMock) -> None:
     assert "calculator.py" in res["created_artifacts"]
     assert len(res["agent_history"]) == 1
     assert res["agent_history"][0]["agent"] == "CoderAgent"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("agent_type", [CoderAgent, TestAgent])
+async def test_the_record_of_a_search_keeps_the_withheld_count(
+    mock_chat_service: MagicMock, tmp_path: Path, agent_type: type[CoderAgent] | type[TestAgent]
+) -> None:
+    (tmp_path / ".env").write_text("TOKEN=value-1\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    registry = ToolRegistry()
+    registry.register(SearchFilesTool(str(tmp_path)))
+    calls = [
+        ToolCall(id=f"tc-{n}", function={"name": "search_files", "arguments": arguments})
+        for n, arguments in enumerate([{"query": "TOKEN"}, {"query": "TOKEN", "path": "docs"}])
+    ]
+    mock_chat_service.chat_with_tools.side_effect = [
+        AIResponse(content="", tool_calls=calls, finish_reason="tool_calls", model="mock-model"),
+        AIResponse(content="Done", tool_calls=[], finish_reason="stop", model="mock-model"),
+    ]
+    mock_chat_service.provider.generate.return_value = AIResponse(
+        content="{}", finish_reason="stop", model="mock-model"
+    )
+
+    agent = agent_type(mock_chat_service, registry, ToolRouter(registry))
+    state = {
+        "goal": "Find the token", "plan": None, "messages": [], "tool_results": [],
+        "created_artifacts": [], "agent_history": [],
+    }
+    withheld, clean = (await agent.run(state))["tool_results"]
+
+    assert withheld["withheld_credential_files"] == 1
+    assert ".env" not in str(withheld) and "value-1" not in str(withheld)
+    assert "withheld_credential_files" not in clean
 
 
 @pytest.mark.anyio

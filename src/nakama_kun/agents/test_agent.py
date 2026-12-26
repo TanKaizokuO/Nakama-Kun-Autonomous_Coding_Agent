@@ -9,6 +9,7 @@ from nakama_kun.agents.models import TestExecutionReport, parse_test_report
 from nakama_kun.ai.models.message import Message
 from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools import ToolRegistry, ToolRouter
+from nakama_kun.tools.core.search_files import withheld_record
 
 
 class TestAgent(BaseAgent):
@@ -90,12 +91,14 @@ class TestAgent(BaseAgent):
 
                 logger.info(f"[TestAgent] Dispatching tool {name} with args: {arguments}")
                 write_snapshot: Any = None
+                withheld: dict[str, int] = {}
                 try:
                     tool_res = await self.tool_router.dispatch(name, arguments)
                     success = tool_res.success
                     content = tool_res.to_content()
                     error = tool_res.error
                     write_snapshot = tool_res.metadata.get("write_snapshot")
+                    withheld = withheld_record(tool_res.metadata)
                 except Exception as exc:
                     success = False
                     content = f"ERROR: Tool execution failed with exception: {exc}"
@@ -110,6 +113,7 @@ class TestAgent(BaseAgent):
                 }
                 if write_snapshot:
                     tool_record["write_snapshot"] = write_snapshot
+                tool_record.update(withheld)
                 new_tool_results.append(tool_record)
 
                 new_messages.append(
