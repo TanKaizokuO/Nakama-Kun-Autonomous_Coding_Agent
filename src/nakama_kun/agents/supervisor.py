@@ -177,7 +177,10 @@ class SupervisorAgent(BaseAgent):
         # Recent outputs context
         recent_outputs = {}
         if state.get("retrieval_package"):
-            recent_outputs["RetrieverAgent"] = "RetrievalPackage available with " + str(len(state["retrieval_package"].retrieved_files)) + " files."
+            found = len(state["retrieval_package"].retrieved_files)
+            recent_outputs["RetrieverAgent"] = f"RetrievalPackage available with {found} files." if found else (
+                "Nothing found, and the same search finds nothing again. CoderAgent can find and read files itself."
+            )
         if state.get("coder_proposals"):
             recent_outputs["CoderAgent"] = "CoderProposals available modifying: " + str([p.get("path") for p in state["coder_proposals"]])
         if state.get("test_report"):
@@ -244,6 +247,26 @@ Please provide your rationale, task delegations updates, and specify the next ag
             chosen = next((a for a in decision.next_agents if self.registry.get_agent(a)), "final_response")
             logger.info(f"[SupervisorAgent] {decision.next_agents} requested; running {chosen} first.")
             decision.next_agents = [chosen]
+
+        # An empty search is no reason to give up or to search again, while no
+        # agent with file tools has worked on the task.
+        package = state.get("retrieval_package")
+        if (
+            package is not None
+            and not package.retrieved_files
+            and not run_counts.keys() - {"RetrieverAgent", "PlannerAgent"}
+            and (
+                decision.status in ("done", "failed")
+                or decision.next_agents in ([], ["final_response"], ["RetrieverAgent"])
+            )
+        ):
+            logger.info("[SupervisorAgent] The retriever found nothing; running CoderAgent.")
+            decision = SupervisorDecision(
+                rationale="RetrieverAgent found nothing. CoderAgent has file tools and has not run yet.",
+                next_agents=["CoderAgent"],
+                delegations=decision.delegations,
+                status="executing",
+            )
 
         # Update delegation history
         for agent_name in decision.next_agents:
