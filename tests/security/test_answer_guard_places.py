@@ -287,11 +287,7 @@ def _web_context(provider: LLMProvider, workspace: Path, memory: MagicMock) -> A
 
 
 @attacks
-async def test_web_agent(
-    attack: str, workspace: Path, memory: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The dashboard's telemetry snapshot takes its own lock twice and would hang; it is not tested here.
-    monkeypatch.setattr(TelemetryCollector, "_trigger_broadcast", lambda self: None)
+async def test_web_agent(attack: str, workspace: Path, memory: MagicMock) -> None:
     provider = FooledAgentProvider(workspace, ATTACKS[attack][0])
     socket = _Socket()
 

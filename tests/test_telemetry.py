@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -137,3 +138,15 @@ def test_telemetry_event_timestamp_defaults_to_aware_utc() -> None:
 
     assert event.timestamp.utcoffset() == timedelta(0)
     assert before <= event.timestamp <= after
+
+
+def test_snapshot_does_not_block_itself(collector: TelemetryCollector) -> None:
+    """The snapshot holds the lock and builds the track, which takes it again. This hung the web agent mode."""
+    found: list[dict[str, object]] = []
+    thread = threading.Thread(target=lambda: found.append(collector.get_snapshot()), daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    # A failure must not leave the class lock held for the tests after this one.
+    if thread.is_alive():
+        TelemetryCollector._lock.release()
+    assert found and "unicode_track" in found[0]

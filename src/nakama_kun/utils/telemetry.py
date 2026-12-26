@@ -156,7 +156,7 @@ def count_workspace_files(root: str) -> int:
 
 
 class TelemetryCollector:
-    _lock = threading.Lock()
+    _lock = threading.RLock()  # get_snapshot() calls build_execution_track(), which takes it again
     _instance: TelemetryCollector | None = None
 
     def __new__(cls, *args: Any, **kwargs: Any) -> TelemetryCollector:
