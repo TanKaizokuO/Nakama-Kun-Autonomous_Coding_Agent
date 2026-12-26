@@ -9,6 +9,11 @@ from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.response import AIResponse
 from nakama_kun.ai.models.stream import TextDelta
 from nakama_kun.ai.prompts.system_prompt import DEFAULT_SYSTEM_PROMPT
+from nakama_kun.security.answer_guard import (
+    AnswerStream,
+    guard_answer,
+    record_intervention,
+)
 
 
 class ChatService:
@@ -28,6 +33,10 @@ class ChatService:
         messages.append(Message(role="user", content=prompt))
         return messages
 
+    def _user_words(self, prompt: str) -> str:
+        """Everything the user wrote in this conversation; it names the hosts an answer may link to."""
+        return "\n".join([*(m.content or "" for m in self.history if m.role == "user"), prompt])
+
     async def chat(self, prompt: str) -> AIResponse:
         """Send a standard prompt to the provider and return a full AIResponse.
 
@@ -38,6 +47,10 @@ class ChatService:
 
         try:
             response = await self.provider.generate(messages)
+            guarded = guard_answer(response.content or "", self._user_words(prompt))
+            if guarded.intervened:
+                record_intervention(guarded, "chat")
+                response = response.model_copy(update={"content": guarded.text})
 
             # Save user prompt and generated response to history
             self.history.append(Message(role="user", content=prompt))
@@ -56,7 +69,9 @@ class ChatService:
             raise
 
     async def chat_stream(self, prompt: str) -> AsyncIterator[str]:
-        """Stream response tokens from the provider.
+        """Stream the answer from the provider, checked line by line by the answer guard.
+
+        The last message in ``history`` is the checked answer; show it in place of the streamed text.
 
         Saves user and assistant messages in chat history after stream completion
         and logs performance statistics.
@@ -65,16 +80,19 @@ class ChatService:
         logger.info(f"Chat stream request starting. Messages count: {len(messages)}")
 
         start_time = time.perf_counter()
-        full_content = []
+        stream = AnswerStream(self._user_words(prompt))
 
         try:
             async for event in self.provider.generate_stream(messages):
-                if isinstance(event, TextDelta):
-                    full_content.append(event.text)
-                    yield event.text
+                if isinstance(event, TextDelta) and (shown := stream.feed(event.text)):
+                    yield shown
+            rest, guarded = stream.finish()
+            record_intervention(guarded, "chat")
+            if rest:
+                yield rest
 
             latency = time.perf_counter() - start_time
-            content_str = "".join(full_content)
+            content_str = guarded.text
 
             # Save user prompt and generated response to history
             self.history.append(Message(role="user", content=prompt))

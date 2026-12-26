@@ -9,6 +9,8 @@ from loguru import logger
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.prompts.system_prompt import (
     AGENT_SYSTEM_PROMPT,
+    FINAL_RESPONSE_SYSTEM_PROMPT,
+    QUALITY_REVIEW_SYSTEM_PROMPT,
 )
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.services.planner_service import PlannerService
@@ -19,8 +21,8 @@ from nakama_kun.memory.policy import FAILED_COMMAND, MISSING_ARTIFACTS
 from nakama_kun.orchestration.evidence import (
     build_evidence_snapshot,
     build_evidence_store,
+    guard_report,
     render_evidence_facts,
-    render_final_report,
 )
 from nakama_kun.orchestration.goal_satisfaction import (
     check_goal_satisfaction,
@@ -37,6 +39,7 @@ from nakama_kun.orchestration.task_classifier import (
     classify_task,
 )
 from nakama_kun.orchestration.verification import VerificationLayer
+from nakama_kun.security.answer_guard import record_intervention
 from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools import ToolRegistry, ToolRouter
 from nakama_kun.tools.interfaces import ToolResult
@@ -1128,7 +1131,7 @@ def make_reviewer_node(chat_service: ChatService, workspace_root: str | None = N
             )
 
         messages = [
-            Message(role="system", content="You are a quality control reviewer agent."),
+            Message(role="system", content=QUALITY_REVIEW_SYSTEM_PROMPT),
             Message(role="user", content=review_prompt),
         ]
 
@@ -1706,21 +1709,27 @@ def make_final_response_node(
             )
 
         messages = [
-            Message(role="system", content="You are a helpful assistant reporting task results."),
+            Message(role="system", content=FINAL_RESPONSE_SYSTEM_PROMPT),
             Message(role="user", content=summary_prompt),
         ]
 
         commentary: str | None
         try:
-            commentary = await complete_text(chat_service.provider, messages) or None
+            commentary = await complete_text(chat_service.provider, messages, guard_task=goal) or None
         except Exception as exc:
             logger.error(
                 f"[LangGraph] Final Response Node: LLM call failed ({exc}); reporting evidence only."
             )
             commentary = None
 
-        content = render_final_report(snapshot, commentary, evidence_block)
-        return {"final_response": content, "status": snapshot.status, "evidence_snapshot": snapshot}
+        guarded = guard_report(snapshot, commentary, evidence_block, goal)
+        record_intervention(guarded, "final_report")
+        return {
+            "final_response": guarded.text,
+            "status": snapshot.status,
+            "evidence_snapshot": snapshot,
+            "answer_guard": guarded.counts(),
+        }
 
     return final_response_node
 

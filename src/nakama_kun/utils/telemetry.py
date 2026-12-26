@@ -699,6 +699,7 @@ class TelemetryCollector:
             "VerificationCompleted": "verification_complete",
             "MCPRegistrySummary": "mcp_registry_summary",
             "MCPReconnect": "mcp_reconnect",
+            "AnswerGuarded": "answer_guarded",
             "RequestCompleted": "request_complete",
         }
         
@@ -716,6 +717,7 @@ class TelemetryCollector:
             "PlannerCompleted": "planner",
             "VerificationStarted": "verifier",
             "VerificationCompleted": "verifier",
+            "AnswerGuarded": "security",
             "MCPRegistrySummary": "mcp",
             "MCPReconnect": "mcp",
         }

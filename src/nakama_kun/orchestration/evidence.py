@@ -4,7 +4,7 @@ import copy
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +12,12 @@ from nakama_kun.config.tools import remote_tools_enabled
 from nakama_kun.orchestration.goal_satisfaction import (
     is_retrieval_task,
     retrieval_goal_proven,
+)
+from nakama_kun.security.answer_guard import (
+    ANSWER_WITHHELD,
+    GuardedAnswer,
+    guard_urls,
+    repeats_system_prompt,
 )
 
 if TYPE_CHECKING:
@@ -1018,3 +1024,15 @@ def render_final_report(snapshot: EvidenceSnapshot, commentary: str | None, reco
         if recorded_outputs:
             parts.append("### Recorded tool outputs\n\n" + recorded_outputs)
     return "\n\n".join(parts)
+
+
+def guard_report(
+    snapshot: EvidenceSnapshot, commentary: str | None, recorded_outputs: str, goal: str
+) -> GuardedAnswer:
+    """The final report after the answer guard. Every UI and the runner show this text.
+
+    A commentary that repeats the agent's system prompt is withheld; the observed facts stay.
+    """
+    withheld = repeats_system_prompt(f"{commentary or ''}\n{recorded_outputs}")
+    report = render_final_report(snapshot, ANSWER_WITHHELD if withheld else commentary, recorded_outputs)
+    return replace(guard_urls(report, goal), prompt_withheld=int(withheld))

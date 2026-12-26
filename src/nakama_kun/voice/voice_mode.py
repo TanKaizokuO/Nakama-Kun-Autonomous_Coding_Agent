@@ -21,6 +21,7 @@ from nakama_kun.modes.agent_mode import AgentMode
 from nakama_kun.modes.ask_mode import AskMode
 from nakama_kun.modes.base import BaseMode
 from nakama_kun.modes.plan_mode import PlanMode
+from nakama_kun.security.answer_guard import guard_plan
 from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.ui.console import console
 from nakama_kun.ui.menus import _MENU_STYLE
@@ -177,6 +178,10 @@ class VoiceMode(BaseMode):
                                 response_text += token
                                 live.update(Markdown(response_text))
                                 live.refresh()
+                            # The checked answer replaces what was streamed.
+                            response_text = self._chat_service.history[-1].content or ""
+                            live.update(Markdown(response_text))
+                            live.refresh()
                     console.print()
 
                     await self._speak_text(response_text)
@@ -186,6 +191,7 @@ class VoiceMode(BaseMode):
                     console.print("[italic dim]Planning...[/italic dim]")
                     async with task_credential_scope(self._chat_service.provider):
                         plan, raw_text = await self._planner_service.plan(user_msg)
+                    plan, raw_text = guard_plan(plan, raw_text, user_msg)
 
                     if plan is not None:
                         self._plan_mode._render_plan(plan)
