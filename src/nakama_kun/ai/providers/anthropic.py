@@ -27,6 +27,7 @@ from nakama_kun.ai.providers.presets import (
     gateway_label_headers,
     gateway_refusal,
     get_preset,
+    refused_call,
 )
 
 # The API requires max_tokens; used when no task budget caps the call.
@@ -345,6 +346,7 @@ class AnthropicProvider(LLMProvider):
                 ),
                 latency=latency,
                 tool_calls=tool_calls or None,
+                refused_call=refused_call(self.settings, response),
             )
 
     async def generate_stream(

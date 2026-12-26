@@ -920,11 +920,17 @@ def build_evidence_snapshot(
             gaps = [f"no evidence for requested target {m}" for m in proof.missing]
     outcome = OUTCOME_FAILED if failures else OUTCOME_INCOMPLETE if gaps else OUTCOME_COMPLETED
 
+    reasons = failures + gaps
+    if reasons:
+        # Explains an unfinished task; it never decides the outcome.
+        stops = [(h.get("handoff") or {}).get("stopped") for h in state.get("agent_history") or []]
+        reasons += dict.fromkeys(stop for stop in stops if stop)
+
     return EvidenceSnapshot(
         task_type=task_type,
         modifying=modifying,
         outcome=outcome,
-        reasons=tuple(failures + gaps),
+        reasons=tuple(reasons),
         artifacts=artifacts,
         validations=validations,
         validation_required_because=required_because,

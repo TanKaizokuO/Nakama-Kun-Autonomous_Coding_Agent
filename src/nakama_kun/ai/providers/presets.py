@@ -3,8 +3,9 @@
 import hashlib
 import hmac
 import json
+import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from nakama_kun.ai.config import AISettings
 from nakama_kun.ai.exceptions import ConfigurationError, GatewayRefusedError
@@ -83,6 +84,17 @@ _GATEWAY_REFUSALS: dict[tuple[int, str], str] = {
 }
 
 
+# The text of a reply that AgentLedger puts in place of one with a refused tool call.
+_REFUSED_CALL = re.compile(
+    r"Tool call blocked: "
+    r"((?:denied|held for approval) by (?:tool policy|credential scope): .+)",
+    re.DOTALL,
+)
+# End of the reason when the agent was stopped, or its credential revoked, while a
+# call waited for an approval.
+_ACCESS_LOST = "; the agent has lost its access"
+
+
 def get_preset(provider: str) -> ProviderPreset:
     """Preset for *provider*; raises ConfigurationError for an unknown name."""
     preset = PRESETS.get(provider)
@@ -123,6 +135,59 @@ def gateway_refusal(
     if get_preset(settings.llm_provider).credential_header is None:
         return None
     return refusal_from_body(status, text)
+
+
+def _replacement_text(reply: dict[str, Any]) -> object:
+    """The text of a reply that has exactly the fields of a gateway replacement."""
+    reply = {key: value for key, value in reply.items() if key != "usage"}
+    if "choices" in reply:
+        if reply.keys() != {"id", "object", "created", "model", "choices"}:
+            return None
+        choices = reply["choices"]
+        text = choices[0]["message"].get("content") if choices else None
+        message = {"role": "assistant", "content": text, "refusal": None}
+        expected: dict[str, Any] = {
+            "index": 0, "message": message, "logprobs": None, "finish_reason": "stop",
+        }
+        return text if choices == [expected] else None
+    content = reply.get("content")
+    text = content[0].get("text") if content else None
+    expected = {
+        "id": reply.get("id"),
+        "type": "message",
+        "role": "assistant",
+        "model": reply.get("model"),
+        "content": [{"type": "text", "text": text}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+    }
+    return text if reply == expected else None
+
+
+def refused_call(settings: AISettings, reply: Any) -> str | None:
+    """The gateway's reason if it replaced this reply because of a refused tool call.
+
+    ``reply`` is the SDK's reply object. The gateway marks such a reply only by its
+    form, so all of it must match: the exact fields of the body and the fixed start
+    of the text. A model that copies both gains nothing: its reply still runs no
+    tool, and refusals are counted.
+
+    Raises:
+        GatewayRefusedError: The agent itself lost its access; no later call can work.
+    """
+    if get_preset(settings.llm_provider).credential_header is None:
+        return None
+    text = _replacement_text(reply.to_dict(mode="json", warnings=False))
+    match = _REFUSED_CALL.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    if match[1].endswith(_ACCESS_LOST):
+        raise GatewayRefusedError(
+            "access_lost",
+            "The gateway blocks this agent: it was stopped, or its credential expired or "
+            "was revoked, while a tool call waited for an approval",
+        )
+    return match[1]
 
 
 def check_gateway_settings(settings: AISettings) -> None:

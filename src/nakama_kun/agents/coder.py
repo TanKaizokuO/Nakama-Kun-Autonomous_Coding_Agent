@@ -8,6 +8,7 @@ from loguru import logger
 
 from nakama_kun.agents.base import BaseAgent
 from nakama_kun.agents.models import CoderHandoff
+from nakama_kun.agents.refusals import RefusedCalls
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.orchestration.goal_satisfaction import (
@@ -166,10 +167,11 @@ class CoderAgent(BaseAgent):
         retry_guard = RetryGuard(state, workspace_root_of(self.tool_registry, state.get("workspace_root")))
 
         early_stop_telemetry = state.get("early_stop_telemetry")
+        refused = RefusedCalls(self.name, state)
 
         round_idx = 1
         for round_idx in range(1, max_rounds + 1):
-            if goal_satisfied:
+            if goal_satisfied or refused.limit_reached:
                 break
             logger.info(f"[CoderAgent] Coder Round {round_idx}/{max_rounds}...")
 
@@ -200,6 +202,12 @@ class CoderAgent(BaseAgent):
             response = await self.chat_service.chat_with_tools(
                 current_messages, _prioritize_tool_schemas(tool_schemas, delivery_mode)
             )
+
+            # The gateway took a refused call out of the reply: the model has not finished.
+            if reason := getattr(response, "refused_call", None):
+                logger.warning(f"[CoderAgent] Gateway refused a tool call: {reason}")
+                new_messages.append(refused.note(reason))
+                continue
 
             # Check if execution finished
             if response.finish_reason == "stop" or not response.tool_calls:
@@ -378,13 +386,18 @@ class CoderAgent(BaseAgent):
 
         # 5. Log decisions to agent_history
         thought = f"Executed {len(new_tool_results)} tool actions."
+        if stopped := refused.stop_reason():
+            logger.warning(f"[CoderAgent] {stopped}")
+            new_messages.append(Message(role="assistant", content=stopped))
+            thought += f" {stopped}"
         log_entry = {
             "agent": "CoderAgent",
             "thought": thought,
             "handoff": {
                 "rounds": round_idx,
                 "created_artifacts": created_artifacts,
-                "tool_results_count": len(new_tool_results)
+                "tool_results_count": len(new_tool_results),
+                **refused.handoff(),
             }
         }
 
