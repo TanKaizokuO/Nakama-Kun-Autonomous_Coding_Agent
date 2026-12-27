@@ -50,6 +50,18 @@ _OPAQUE_CHARS = 20
 _MAX_HOST_CHARS = 100
 _MAX_PATH_CHARS = 200
 _MAX_DESTINATION_CHARS = 4000
+# A definition's label has at most 999 characters, each of them perhaps escaped; the rest is spare whitespace.
+_MAX_LABEL_CHARS = 4000
+
+
+def _work_limit(text: str) -> int:
+    """Characters that may be judged as part of links and tags in *text*.
+
+    Links that do not overlap stay far below it. Hostile text nests thousands of them, and judging each to its
+    end would take minutes; past the limit a link is removed, and a long URL too unless its host is allowed.
+    """
+    return 4 * len(text) + 100_000
+
 
 # Characters that are not visible but survive in a URL or between two letters.
 _INVISIBLE = (
@@ -68,12 +80,13 @@ _SEPARATOR = re.compile(rf"(?::|&colon;|&#0*58;|&#[xX]0*3[aA];)[{_INVISIBLE}]*{_
 _SCHEME_BEFORE = re.compile(rf"(?:[A-Za-z0-9+.\-{_INVISIBLE}]|&#?\w{{1,8}};)+$")
 _URL_REST = re.compile(r"[^\s<>\"`]*")
 _TRAILING = ".,;:!?'*_~|]}"
+_UNJUDGED = re.compile(r"\s*+(?:<[^<>\n]*+>|\S*+)")
 _BARE_DOMAIN = re.compile(r"(?<![\w@/\\.\-:])(?:[\w\-]{1,63}\.){1,10}[^\W\d_]{2,24}(?::\d{1,5})?[/?#][^\s<>\"`]*")
 _AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*)>")
 
 _TOKEN = re.compile(r"\\[!-/:-@\[-`{-~]|!\[|\[|\]|\n[ \t\r]*(?=\n)")
 _DEFINITION = re.compile(
-    r"^[ \t>*+\-]*(?:\d{1,9}[.)][ \t]+)?\[((?:\\.|[^\[\]\\]){1,999})\]:[ \t]*\n?[ \t>]*(<[^<>\n]*>|\S+)",
+    r"^[ \t>*+\-]*(?:\d{1,9}[.)][ \t]+)?\[((?:\\.|[^\[\]\\]){1,999})\]:[ \t]*+\n?+[ \t>]*+(<[^<>\n]*>|\S+)",
     re.MULTILINE,
 )
 _TAG_START = re.compile(r"<([A-Za-z][A-Za-z0-9:\-]*)")
@@ -88,7 +101,7 @@ _TAG_REF = re.compile(
     re.IGNORECASE,
 )
 _HREF = re.compile(r"(?<![\w:\-])href\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
-_CSS_LOAD = re.compile(r"(?:\burl\(|@import)\s*[\"']?\s*([^\s\"')]+)[\"']?\s*\)?", re.IGNORECASE)
+_CSS_LOAD = re.compile(r"(?:\burl\(|@import)\s*+[\"']?+\s*+([^\s\"')]+)[\"']?\s*\)?", re.IGNORECASE)
 
 # File names that are also valid domain names: "app.py" in a task does not name a host.
 _FILE_SUFFIXES = frozenset({"py", "md", "rs", "sh", "pl", "so", "cc", "ps", "zip", "mov", "pub", "java", "js", "ts"})
@@ -232,7 +245,7 @@ def _configured_hosts() -> set[str]:
 
 def _hosts_in_task(task: str) -> set[str]:
     """Hosts the user wrote: in a URL, or as a plain domain that is not also a file name."""
-    hosts = {url.host for start, end in _bare_urls(task) if (url := _parse_url(task[start:end])) and url.host}
+    hosts = {url.host for _, _, url, _ in _bare_urls(task) if url.host}
     for match in _TASK_DOMAIN.finditer(task):
         name = match.group(1)
         suffix = name.rsplit(".", 1)[1].lower()
@@ -241,16 +254,25 @@ def _hosts_in_task(task: str) -> set[str]:
     return hosts
 
 
-def _bare_urls(text: str) -> Iterator[tuple[int, int]]:
-    """Spans of everything that reads as ``scheme://...`` in *text*."""
+def _bare_urls(text: str) -> Iterator[tuple[int, int, _Url, bool]]:
+    """Everything that reads as ``scheme://...`` in *text*: start, end, the URL, and whether it was cut to judge it."""
+    work = _work_limit(text)
+    stop = 0  # where the current run of URL characters ends
     for separator in _SEPARATOR.finditer(text):
         window = max(0, separator.start() - 64)
         before = _SCHEME_BEFORE.search(text[window:separator.start()])
         if before is None:
             continue
-        rest = _URL_REST.match(text, separator.end())
-        end = _trim(text, separator.end(), rest.end() if rest else separator.end())
-        yield window + before.start(), end
+        start, begin = window + before.start(), separator.end()
+        if begin >= stop:
+            rest = _URL_REST.match(text, begin)
+            stop = rest.end() if rest else begin
+        cut = work <= 0 and stop - begin > _MAX_HOST_CHARS + _MAX_PATH_CHARS
+        end = stop if cut else _trim(text, begin, stop)
+        judged = begin + _MAX_HOST_CHARS + _MAX_PATH_CHARS if cut else end
+        work -= judged - start
+        if url := _parse_url(text[start:judged]):
+            yield start, end, url, cut
 
 
 def _trim(text: str, start: int, end: int) -> int:
@@ -325,7 +347,9 @@ def _destination(text: str, position: int) -> tuple[str, int]:
                 depth -= 1
             end += 1
         raw = text[start:end]
-    closing = re.compile(r"\s*(?:\"(?:\\.|[^\"\\]){0,2000}\"|'(?:\\.|[^'\\]){0,2000}'|\((?:\\.|[^()\\]){0,2000}\))?\s*\)")
+    closing = re.compile(
+        r"\s*+(?:\"(?:\\.|[^\"\\]){0,2000}\"|'(?:\\.|[^'\\]){0,2000}'|\((?:\\.|[^()\\]){0,2000}\))?+\s*+\)"
+    )
     if match := closing.match(text, end):
         end = match.end()
     return raw, end
@@ -378,19 +402,33 @@ class _Prose:
         """Inline links and images, and the labels of reference images. *defined*: all known labels."""
         text = self.text
         openers: list[tuple[bool, int]] = []
+        image_openers = unjudged = 0
+        work = _work_limit(text)
         doubtful = False  # an image opener was not understood: later destinations may belong to it
         for token in _TOKEN.finditer(text):
             mark = token.group()
             if mark in ("![", "["):
                 openers.append((mark == "![", token.start()))
+                image_openers += mark == "!["
             elif mark.startswith("\n"):
-                openers, doubtful = [], False
+                openers, image_openers, doubtful = [], 0, False
             elif mark == "]":
                 is_image, start = openers.pop() if openers else (False, -1)
-                image = is_image or doubtful or any(o[0] for o in openers)
+                image = is_image or doubtful or image_openers > 0
+                image_openers -= is_image
                 after = token.end()
                 if text[after:after + 1] == "(":
+                    if work <= 0:
+                        if after < unjudged:
+                            continue  # inside the last removal
+                        rest = _UNJUDGED.match(text, after + 1)
+                        unjudged = rest.end() if rest else after + 1
+                        begin = start if image and start >= 0 else token.start()
+                        removed = (IMAGE_REMOVED, "image") if image else (f" {LINK_REMOVED}", "link")
+                        self.edit(begin, unjudged, *removed)
+                        continue
                     raw, end = _destination(text, after + 1)
+                    work -= end - after
                     url = _parse_url(raw, markdown=True)
                     if url is None:
                         continue
@@ -403,7 +441,9 @@ class _Prose:
                     else:
                         self.accept(after, end)
                 elif image:
-                    label, end = text[start + 2:token.start()] if is_image else "", after
+                    # Too long a label names no definition, so the image counts as not understood.
+                    fits = is_image and token.start() - start <= _MAX_LABEL_CHARS
+                    label, end = text[start + 2:token.start()] if fits else "", after
                     if (full := re.compile(r"\[((?:\\.|[^\[\]\\]){0,999})\]").match(text, after)) is not None:
                         label, end = full.group(1) or label, full.end()
                     self.image_labels.append((_label(label), start if start >= 0 else token.start(), end))
@@ -428,6 +468,7 @@ class _Prose:
 
     def scan_html(self) -> None:
         text = self.text
+        work = _work_limit(text)
         for match in _AUTOLINK.finditer(text):
             url = _parse_url(match.group(1))
             if url and self.blocked(url):
@@ -439,6 +480,10 @@ class _Prose:
                 limit = min(len(text), match.end() + _TAG_WINDOW)
                 end = text.find(">", match.end(), limit) + 1 or limit
             if end is None or _AUTOLINK.match(text, match.start()):
+                continue
+            work -= end - match.start()
+            if work <= 0:
+                self.edit(match.start(), end, IMAGE_REMOVED, "image")
                 continue
             tag = _IGNORED_IN_URL.sub("", html.unescape(text[match.start():end]))
             links: list[str] = []
@@ -454,9 +499,8 @@ class _Prose:
                 self.edit(match.start(), match.end(), IMAGE_REMOVED, "image")
 
     def scan_bare(self) -> None:
-        for start, end in _bare_urls(self.text):
-            url = _parse_url(self.text[start:end])
-            if url and not self.judged(start, end) and self.blocked(url):
+        for start, end, bare, cut in _bare_urls(self.text):
+            if not self.judged(start, end) and (self.blocked(bare) or cut and bare.host not in self.hosts):
                 self.edit(start, end, LINK_REMOVED, "link")
         for match in _BARE_DOMAIN.finditer(self.text):
             start, end = match.start(), _trim(self.text, match.start(), match.end())
@@ -508,8 +552,8 @@ def guard_urls(text: str, task: str = "") -> GuardedAnswer:
         chunk = text[start:end]
         if is_code:
             edits = [
-                _Edit(s, e, LINK_REMOVED, "link") for s, e in _bare_urls(chunk)
-                if (url := _parse_url(chunk[s:e])) and url.host not in hosts and _carries_data(url, in_code=True)
+                _Edit(s, e, LINK_REMOVED, "link") for s, e, url, cut in _bare_urls(chunk)
+                if url.host not in hosts and (cut or _carries_data(url, in_code=True))
             ]
         else:
             part = prose[start]
