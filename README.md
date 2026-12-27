@@ -537,3 +537,5 @@ benchmark baseline in `bench/results/08cb770/` is the only allowed exception.
 ## 📄 License
 
 This project is licensed under the Apache 2.0 License - see the [LICENSE](LICENSE) file for details.
+
+More of my projects: [github.com/TanKaizokuO](https://github.com/TanKaizokuO)
