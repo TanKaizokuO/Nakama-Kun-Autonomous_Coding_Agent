@@ -22,3 +22,6 @@ class AIResponse(BaseModel):
     finish_reason: str | None = None
     latency: float = 0.0
     tool_calls: list[ToolCall] | None = None
+    # The gateway's reason when it replaced this reply, because a tool call in it
+    # was refused. ``finish_reason`` is then "stop", but the model did not finish.
+    refused_call: str | None = None

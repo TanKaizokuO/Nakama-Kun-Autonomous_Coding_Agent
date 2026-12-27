@@ -153,6 +153,12 @@ A separate process: `python -m nakama_kun.telegram.approver`. Declared in [appro
 | `NAKAMA_APPROVER_AUDIT_FILE` | required | Append-only JSON lines record of who decided what. |
 | `NAKAMA_APPROVER_POLL_SECS` | `3` | Pause between two polls, 1 to 60. |
 
+### J. Answer guard
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `NAKAMA_ANSWER_LINK_HOSTS` | empty | Extra host names, separated by commas, that links in answers may carry data to (query, fragment). Exact names, no wildcards. Images are removed whatever the host. See [Answer guard](SECURITY.md#answer-guard). |
+
 ---
 
 ## 2. Configuration Profiles & Examples

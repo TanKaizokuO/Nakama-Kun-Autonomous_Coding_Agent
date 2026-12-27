@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from nakama_kun.ai.interfaces import LLMProvider
 from nakama_kun.ai.models.message import Message
 from nakama_kun.ai.models.stream import StreamEnd, TextDelta
+from nakama_kun.security.answer_guard import AnswerStream
 
 TokenSink = Callable[[str], Awaitable[None]]
 
@@ -37,18 +38,27 @@ def token_sink(sink: TokenSink) -> Iterator[None]:
 
 
 async def complete_text(
-    provider: LLMProvider, messages: Sequence[Message]
+    provider: LLMProvider, messages: Sequence[Message], *, guard_task: str | None = None
 ) -> str | None:
-    """Return the model reply text, streaming each token to the active sink."""
+    """Return the model reply text, streaming each token to the active sink.
+
+    With *guard_task* (the user's own words, or an empty string) the sink gets only text that passed
+    the answer guard, line by line. The returned text is always the model's own; the caller guards it.
+    """
     sink = _active_sink.get()
     if sink is None:
         response = await provider.generate(list(messages))
         return response.content
 
     content: str | None = None
+    stream = AnswerStream(guard_task) if guard_task is not None else None
     async for event in provider.generate_stream(list(messages)):
         if isinstance(event, TextDelta):
-            await sink(event.text)
+            shown = stream.feed(event.text) if stream else event.text
+            if shown:
+                await sink(shown)
         elif isinstance(event, StreamEnd):
             content = event.response.content
+    if stream and (rest := stream.finish()[0]):
+        await sink(rest)
     return content

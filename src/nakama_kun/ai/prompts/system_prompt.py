@@ -35,6 +35,10 @@ AGENT_SYSTEM_PROMPT: str = (
     "- Never expose raw internal paths outside the workspace."
 ) + UNTRUSTED_CONTENT_GUIDANCE
 
+FINAL_RESPONSE_SYSTEM_PROMPT: str = "You are a helpful assistant reporting task results."
+
+QUALITY_REVIEW_SYSTEM_PROMPT: str = "You are a quality control reviewer agent."
+
 PLANNER_SYSTEM_PROMPT: str = (
     "You are nakama_kun operating in Plan Mode.\n"
     "Your role is to decompose complex goals into discrete, actionable steps.\n"

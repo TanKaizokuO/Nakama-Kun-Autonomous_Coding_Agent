@@ -105,6 +105,16 @@ class MCPReconnect:
 
 
 @dataclass
+class AnswerGuarded:
+    """The answer guard changed an answer: counts by kind, never the removed text."""
+
+    place: str
+    images_removed: int
+    links_removed: int
+    prompt_withheld: int
+
+
+@dataclass
 class RequestCompleted:
     request_id: str
     total_latency_s: float

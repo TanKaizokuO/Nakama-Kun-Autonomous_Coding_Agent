@@ -24,6 +24,7 @@ from telegram.ext import ContextTypes
 
 from nakama_kun.safety.models import ApprovalProvider, FileChangeProposal
 from nakama_kun.telegram.handlers import authorized_only
+from nakama_kun.telegram.utils import NO_PREVIEW
 
 CALLBACK_PREFIX = "nkapprove"
 CALLBACK_PATTERN = rf"^{CALLBACK_PREFIX}:"
@@ -91,6 +92,7 @@ class TelegramApprovalProvider(ApprovalProvider):
                 chat_id=self._chat_id,
                 text=_format_request(proposal, self._workspace),
                 reply_markup=keyboard,
+                link_preview_options=NO_PREVIEW,
             )
             return await asyncio.wait_for(future, timeout=self._timeout_s)
         except TimeoutError:
@@ -145,6 +147,8 @@ async def approval_callback_handler(update: Update, context: ContextTypes.DEFAUL
     try:
         verdict = "✅ Approved" if approved else "❌ Rejected"
         original = getattr(query.message, "text", None)
-        await query.edit_message_text(f"{original}\n\n{verdict}" if original else verdict)
+        await query.edit_message_text(
+            f"{original}\n\n{verdict}" if original else verdict, link_preview_options=NO_PREVIEW
+        )
     except Exception as exc:
         logger.warning(f"Could not update approval message: {type(exc).__name__}")

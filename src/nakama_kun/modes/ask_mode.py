@@ -123,6 +123,9 @@ class AskMode(BaseMode):
                                 response_text += token
                                 live.update(Markdown(response_text))
                                 live.refresh()
+                            # The checked answer replaces what was streamed.
+                            live.update(Markdown(self._chat_service.history[-1].content or ""))
+                            live.refresh()
                     console.print()  # Print final newline after stream completes
 
                     if conversation_id:

@@ -312,6 +312,7 @@ async def plan_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             from nakama_kun.ai.services.planner_service import PlannerService
             from nakama_kun.ai.task_credential import task_credential_scope
             from nakama_kun.memory import get_memory_repository
+            from nakama_kun.security.answer_guard import guard_plan
 
             ai_settings = AISettings()
             provider = create_provider(ai_settings)
@@ -334,6 +335,7 @@ async def plan_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
             async with task_credential_scope(chat_service.provider):
                 plan, raw_text = await planner_service.plan(goal)
+            plan, raw_text = guard_plan(plan, raw_text, goal)
 
             if conversation_id:
                 try:

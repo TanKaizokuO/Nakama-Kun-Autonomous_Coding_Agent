@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from loguru import logger
-from telegram import Bot
+from telegram import Bot, LinkPreviewOptions
+
+# A preview makes Telegram fetch the link, which sends out whatever its URL holds.
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
 def split_message(text: str, max_length: int = 4000) -> list[str]:
@@ -69,6 +72,7 @@ async def send_response_in_chunks(
                 message_id=status_message_id,
                 text=first_chunk,
                 parse_mode=parse_mode,
+                link_preview_options=NO_PREVIEW,
             )
         except Exception:
             # Fallback to no parse mode if markdown is invalid
@@ -77,6 +81,7 @@ async def send_response_in_chunks(
                     chat_id=chat_id,
                     message_id=status_message_id,
                     text=first_chunk,
+                    link_preview_options=NO_PREVIEW,
                 )
             except Exception as e:
                 logger.error(f"Failed to edit status message: {e}")
@@ -86,9 +91,10 @@ async def send_response_in_chunks(
                 chat_id=chat_id,
                 text=first_chunk,
                 parse_mode=parse_mode,
+                link_preview_options=NO_PREVIEW,
             )
         except Exception:
-            await bot.send_message(chat_id=chat_id, text=first_chunk)
+            await bot.send_message(chat_id=chat_id, text=first_chunk, link_preview_options=NO_PREVIEW)
 
     # 2. Handle remaining chunks
     for chunk in chunks[1:]:
@@ -97,6 +103,7 @@ async def send_response_in_chunks(
                 chat_id=chat_id,
                 text=chunk,
                 parse_mode=parse_mode,
+                link_preview_options=NO_PREVIEW,
             )
         except Exception:
-            await bot.send_message(chat_id=chat_id, text=chunk)
+            await bot.send_message(chat_id=chat_id, text=chunk, link_preview_options=NO_PREVIEW)

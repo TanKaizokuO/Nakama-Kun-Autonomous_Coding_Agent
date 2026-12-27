@@ -107,6 +107,7 @@ the model is fooled and obeys.
 | Credentials are masked in telemetry (JSONL, console, web bus) and in the router's log lines. | `security/redaction.py` | always |
 | Tool results, RAG chunks, recalled memory records, the workspace summary and the planner's retry history are wrapped in `<untrusted-content>` with a random id and the source in the label. Look-alike tags inside are defanged, and the system prompts say to treat the text as data. | `security/provenance.py` | always |
 | Only evidence-verified outcomes are stored in memory, and only rows with intact provenance are recalled. | `memory/policy.py` | always |
+| Answers, plans and final reports lose remote images and links that carry data, and are withheld when they repeat a system prompt. See [Answer guard](#answer-guard). | `security/answer_guard.py` | always |
 
 `NAKAMA_REPO_TRUST` defaults to `trusted`, which keeps the command policy described above unchanged.
 Any unrecognised value counts as `untrusted`. **Set it to `untrusted` before opening a repository you
@@ -130,6 +131,48 @@ scoped credential and the kill switch.
 - Writes are not checked for secrets, and an approved write can plant code that a later approved command runs.
 - MCP tools whose names look read-only run without approval, unless `MCP_REQUIRE_APPROVAL_ALL=true`.
 - Redaction is pattern matching. A bare secret with no recognisable name or shape is not masked.
+
+## Answer guard
+
+A fooled model can put a secret into the URL of an image or a link. A chat window or messenger then
+fetches it without a click. `security/answer_guard.py` checks every answer after the model and before
+the output, by general rules:
+
+- **Remote images** (Markdown, reference style, HTML, CSS) become `(image removed)`, whatever the host.
+  Relative images in the workspace stay.
+- **Links** to other hosts that carry a query, a fragment, user info, or an opaque or long path or host name become
+  `(link removed)`. Plain links stay. Hosts the user wrote in the task or conversation, local addresses, a
+  short list of documentation sites and the hosts in `NAKAMA_ANSWER_LINK_HOSTS` may carry data.
+- **System prompts**: an answer that repeats 20 consecutive words of one, or all of a shorter prompt
+  (6 words or more), is withheld and says so. Case, spacing and punctuation do not matter. The agent's report still
+  lists the observed facts (changed files, checks).
+
+**Code blocks.** Nothing in a closed fenced block is rendered, and code with URLs is common, so only URLs with
+long or encoded-looking values are removed there. Inline code, indented code and unclosed fences
+follow the normal rules, because renderers disagree about them.
+
+**Where.** The final report is checked once, in the graph's last node, so the console, voice, Telegram, web
+and `run_agent_task` all get the same text. Ask answers are checked in `ChatService`, plans where they are
+shown. Stored conversations hold the checked text. Streamed text is checked line by line. Telegram
+messages with model text are also sent with link previews off.
+
+**Record.** Each intervention writes a warning and an `answer_guarded` telemetry event with counts by kind, never
+the removed text. `run_agent_task` returns the counts in `metrics["answer_guard"]`.
+
+**Limits**
+
+- Data written in plain words, or in a short plain path (`/reports/blue-horse`), passes. So can a short value
+  in a URL inside a code block.
+- A paraphrased, translated or encoded system prompt is not caught. While an answer streams, fewer than
+  20 words of a prompt can be visible before the answer is withheld.
+- A host that is allowed, or that the user named, can receive data, also through an open redirect on it.
+- Harmless links lose out too: a documentation link with a `#section` on an unlisted host is removed, and an
+  answer that quotes this project's own prompts is withheld.
+- Only answers are checked. Tool output in `evidence`, files the agent writes and tool calls are not; the
+  controls above cover those.
+
+**Tests**: `tests/security/test_answer_guard.py` (evasions, harmless answers, prompts, streaming) and
+`tests/security/test_answer_guard_places.py` (every output place, with a model that obeys the injection).
 
 ## Context and memory integrity
 
@@ -324,6 +367,7 @@ best-effort pattern matching; do not put credentials in commands.
   truncation, environment scrub and a secret sentinel that must not reach the child or logs.
 - `tests/security/test_injection_boundaries.py`: the credential deny-list across every reading tool, the
   untrusted profile, delimiter forgery, telemetry redaction and the end-to-end injection case.
+- `tests/security/test_answer_guard.py`, `tests/security/test_answer_guard_places.py`: see [Answer guard](#answer-guard).
 - `tests/security/test_git_write_denial.py`: the `.git` write deny (helper, `write_file`,
   `SafetyManager` apply and rollback, MCP filesystem server) with nested repos, gitfiles,
   case variants, symlinks and the no-approval-prompt check.

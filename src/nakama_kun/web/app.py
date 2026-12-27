@@ -29,6 +29,7 @@ from nakama_kun.mcp.manager import MCPManager
 from nakama_kun.orchestration.budget import BudgetStop, TaskBudget, task_budget_scope
 from nakama_kun.orchestration.nodes import RESEARCH_THRESHOLD
 from nakama_kun.orchestration.workflow import build_agent_graph
+from nakama_kun.security.answer_guard import guard_plan
 from nakama_kun.security.provenance import wrap_untrusted
 from nakama_kun.tools.safety import assert_within_workspace, is_within_workspace
 from nakama_kun.web.auth import (
@@ -382,10 +383,8 @@ async def run_web_ask_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
             except Exception:
                 ctx.chat_service.system_prompt = ASK_SYSTEM_PROMPT
 
-            response_content = ""
             async with task_credential_scope(ctx.chat_service.provider):
                 async for token in ctx.chat_service.chat_stream(text):
-                    response_content += token
                     await websocket.send_json({"type": "token", "content": token})
 
             # Save to database
@@ -397,7 +396,9 @@ async def run_web_ask_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
                 except Exception:
                     pass
 
-            await websocket.send_json({"type": "done", "final_response": response_content})
+            # The checked answer replaces what was streamed.
+            final_response = ctx.chat_service.history[-1].content
+            await websocket.send_json({"type": "done", "final_response": final_response})
 
     except Exception as e:
         await websocket.send_json({"type": "error", "message": f"Ask flow error: {e}"})
@@ -426,6 +427,7 @@ async def run_web_plan_flow(websocket: WebSocket, ctx: Any, text: str) -> None:
             async with task_credential_scope(ctx.chat_service.provider):
                 with token_sink(send_token):
                     plan, raw_text = await ctx.planner_service.plan(text)
+            plan, raw_text = guard_plan(plan, raw_text, text)
             
             # Save to database
             if conv_id:

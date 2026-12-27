@@ -100,6 +100,9 @@ class AgentState(TypedDict):
     # Final synthesized answer for the user
     final_response: str | None
 
+    # What the answer guard took out of final_response: counts by kind, no content.
+    answer_guard: NotRequired[dict[str, int]]
+
     # Current execution phase status: planning, executing, reviewing, done,
     # failed, or incomplete (set by the final response node from evidence)
     status: str

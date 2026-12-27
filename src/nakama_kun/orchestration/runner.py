@@ -24,6 +24,7 @@ from nakama_kun.orchestration.budget import BudgetStop, TaskBudget, task_budget_
 from nakama_kun.orchestration.nodes import RESEARCH_THRESHOLD
 from nakama_kun.orchestration.retry_inputs import workspace_root_of
 from nakama_kun.orchestration.workflow import build_agent_graph
+from nakama_kun.security.answer_guard import GuardedAnswer
 from nakama_kun.tools import ToolRegistry, ToolRouter
 
 STATUS_FINISHED = "finished"
@@ -151,6 +152,7 @@ async def run_agent_task(
     tool_results: list[dict[str, Any]] = []
     report: str | None = None
     error: str | None = None
+    answer_guard = GuardedAnswer("").counts()
     started = time.perf_counter()
     stopped: BudgetStop | None = None
     try:
@@ -166,6 +168,7 @@ async def run_agent_task(
                             continue
                         if node_name == "final_response" and node_data.get("final_response"):
                             report = node_data["final_response"]
+                            answer_guard = node_data.get("answer_guard") or answer_guard
                         for result in node_data.get("tool_results") or []:
                             tool_results.append(result)
     except BudgetStop as stop:
@@ -189,6 +192,7 @@ async def run_agent_task(
             "iterations": len(nodes),
             "wall_seconds": time.perf_counter() - started,
             "budget": budget.usage_report(),
+            "answer_guard": answer_guard,
         },
         error=error,
     )

@@ -22,6 +22,7 @@ from nakama_kun.ai.task_credential import task_credential_scope
 from nakama_kun.ai.token_stream import TokenSink, token_sink
 from nakama_kun.core.constants import APP_VERSION, Colours, NavSignal
 from nakama_kun.modes.base import BaseMode
+from nakama_kun.security.answer_guard import guard_plan
 from nakama_kun.ui.console import console
 from nakama_kun.ui.menus import _MENU_STYLE
 
@@ -126,6 +127,7 @@ class PlanMode(BaseMode):
                             token_sink(_live_token_sink(live)),
                         ):
                             plan, raw_text = await self._planner_service.plan(user_msg)
+                    plan, raw_text = guard_plan(plan, raw_text, user_msg)
 
                     if plan is not None:
                         self._render_plan(plan)

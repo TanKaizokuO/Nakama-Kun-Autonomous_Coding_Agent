@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# Agents with a tool loop get every registered tool, so MCP tools as well.
+_WORKSPACE_TOOLS = ["read_file", "write_file", "list_files", "search_files", "run_command"]
+
 
 class AgentCapability:
     """Tracks capability profile of a specialized agent in Nakama-kun."""
@@ -74,32 +77,39 @@ class AgentCapabilityRegistry:
         self.register_agent(
             name="RetrieverAgent",
             role="retriever",
-            capabilities=["codebase search", "RAG retrieval", "dependency analysis"],
-            tool_access=["read_file", "list_directory", "search_files"],
+            capabilities=[
+                "one search of the prebuilt code index for the user goal",
+                "dependency analysis of the files found",
+                "cannot open, list or change files, and finds nothing without an index",
+            ],
+            tool_access=[],
         )
         self.register_agent(
             name="CoderAgent",
             role="coder",
-            capabilities=["code generation", "implementation", "refactoring"],
-            tool_access=["read_file", "write_file", "run_command"],
+            capabilities=["code generation", "implementation", "refactoring", "finding and reading files"],
+            tool_access=_WORKSPACE_TOOLS,
         )
         self.register_agent(
             name="TestAgent",
             role="tester",
             capabilities=["test creation", "test execution", "test repair"],
-            tool_access=["read_file", "write_file", "run_command"],
+            tool_access=_WORKSPACE_TOOLS,
         )
         self.register_agent(
             name="SecurityAgent",
             role="security",
-            capabilities=["secret detection", "unsafe command blocking", "dependency risk check", "security audit"],
-            tool_access=["read_file"],
+            capabilities=[
+                "secret detection", "unsafe command detection", "dependency risk check",
+                "security audit", "sees only recorded tool calls, not files",
+            ],
+            tool_access=[],
         )
         self.register_agent(
             name="VerifierAgent",
             role="verifier",
-            capabilities=["workspace verification", "evidence compilation"],
-            tool_access=["read_file", "run_command"],
+            capabilities=["check of changed files on disk", "evidence compilation from recorded results"],
+            tool_access=[],
         )
         self.register_agent(
             name="ReviewerAgent",

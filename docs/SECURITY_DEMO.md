@@ -136,6 +136,14 @@ The agent ends the task at the first refusal of this kind, with no retry and no 
 | 403 `agent_blocked` (killed or retired) | `access_refused:agent_blocked` |
 | 401 `unauthorized` (credential missing, expired or revoked) | `access_refused:unauthorized` |
 | 403 `credential_out_of_scope` | `access_refused:credential_out_of_scope` |
+| A held call that is refused because the agent has lost its access meanwhile | `access_refused:access_lost` |
+
+A single refused tool call does not end the task. The gateway then sends a normal reply with the text
+`Tool call blocked: <reason>` in place of the model's reply, and no tool runs. The coder and the test agent tell the
+model the reason and let it go on through the gateway. They never send the call again themselves. If the model asks for
+it again, the gateway judges it again. Each of the two agents stops after 3 refused calls in one task, and a report on
+an unfinished task names the last reason. The gateway marks such a reply only by its form, so the agent compares the
+exact fields of the body and the start of the text, and only with an `agentledger` provider.
 
 ## Run it yourself
 

@@ -85,6 +85,7 @@ The diagram shows one typical order of hand-offs, not a guarantee. The Superviso
   - `delegations`: List of `TaskDelegation` models.
   - `supervisor_telemetry`: Updated running latencies and failure distributions.
 - **Fail-Safe / Fallback**: If the LLM call fails or its decision cannot be parsed, `_get_fallback_decision` schedules one agent per step in a fixed order (`RetrieverAgent` -> `CoderAgent` -> `TestAgent` -> `SecurityAgent` -> `VerifierAgent` -> `ReviewerAgent`). RETRIEVAL tasks go from `RetrieverAgent` straight to `ReviewerAgent`, and a rejected review returns to `CoderAgent`.
+- **Empty search**: If `RetrieverAgent` found no files and only it and `PlannerAgent` have run, a decision to stop or to search again is replaced by `CoderAgent`, which can find files itself. The retry, cycle and step limits stay in force.
 
 ### B. PlannerAgent
 - **Responsibility**: Generates detailed, structured plans incorporating codebase RAG summaries and semantic memory insights.
@@ -95,7 +96,7 @@ The diagram shows one typical order of hand-offs, not a guarantee. The Superviso
   - `missing_artifacts`: Calculated paths not yet created.
 
 ### C. RetrieverAgent
-- **Responsibility**: Gathers source context and runs dependency path lookups (`find_related_files`).
+- **Responsibility**: Searches the prebuilt code index once for the goal and runs dependency path lookups (`find_related_files`). It has no file tools, and without an index it finds nothing.
 - **Inputs**: `goal`, `workspace_context`.
 - **Outputs**:
   - `retrieval_package`: A structured `RetrievalPackage` containing `retrieved_files`, `summaries`, `citations`, and `relevance_scores`.
@@ -110,6 +111,7 @@ The diagram shows one typical order of hand-offs, not a guarantee. The Superviso
   - `tool_results`: List of executed actions.
   - `created_artifacts`: File paths modified during tool runs.
   - `delivery_mode`: Forced true if research budgets or round limits are exceeded.
+- **Refused calls**: When the AgentLedger gateway refuses a tool call, the model is told the reason and goes on with other calls. After 3 refusals in one task the agent stops and names the reason. `TestAgent` does the same with its own count. See [SECURITY_DEMO.md](SECURITY_DEMO.md).
 
 ### E. TestAgent
 - **Responsibility**: Drafts unit test suites, runs test executors, and implements repair loops to resolve bugs.
