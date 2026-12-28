@@ -303,6 +303,9 @@ With `NAKAMA_CREDENTIAL_ISSUER_URL` set, every task gets its own gateway credent
 
 ## Approval of held tool calls
 
+**The Telegram approver is not part of the 0.5.0 release.** The code and its offline tests are kept for a later one. It has
+never run with a real bot. Until then, decide held calls through the management API of the gateway.
+
 A gateway policy can hold a tool call until somebody decides. `python -m nakama_kun.telegram.approver` shows these
 calls in Telegram. It is not part of the agent: it has its own bot, its own operator key and its own process. The
 approvals of file changes in the agent's bot are separate from it.

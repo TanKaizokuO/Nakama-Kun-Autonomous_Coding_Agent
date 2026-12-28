@@ -141,6 +141,8 @@ A separate process: `python -m nakama_kun.credential_issuer`. Declared in [confi
 Run one issuer process per ledger file.
 
 ### I. Gateway approval bot (`ApproverSettings`)
+**Not part of the 0.5.0 release.** The code and its offline tests are kept for a later one. It has never run with a real bot.
+
 A separate process: `python -m nakama_kun.telegram.approver`. Declared in [approver.py](../src/nakama_kun/config/approver.py). It needs its own bot, because Telegram gives each update to one poller only and the agent must not hold this bot's token. Keep these values out of the agent's `.env`.
 
 | Variable | Default | Meaning |
