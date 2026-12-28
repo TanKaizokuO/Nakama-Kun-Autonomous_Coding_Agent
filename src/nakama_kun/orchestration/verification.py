@@ -608,6 +608,17 @@ class VerificationLayer:
         # The files are on a tool server: use what it reported, not the local disk.
         self._remote = remote_tools_enabled()
 
+    def _existence_of(self, path: str, entry: dict[str, Any]) -> ExistenceCheck:
+        """Whether the target of a refused write is there; nothing is reported as written."""
+        resolved = _resolve_in(path, self._workspace_root)
+        if self._remote:
+            snapshot = entry.get("write_snapshot")
+            before = snapshot.get("before") if isinstance(snapshot, dict) else None
+            exists = isinstance(before, dict) and before.get("exists") is True
+        else:
+            exists = is_within_workspace(resolved, self._workspace_root) and resolved.exists()
+        return ExistenceCheck(path=str(resolved), exists=exists)
+
     def run(self, state: AgentState) -> VerificationReport:
         """Produce a :class:`VerificationReport` from the current agent state."""
         tool_results: list[dict[str, Any]] = state.get("tool_results", [])
@@ -647,9 +658,15 @@ class VerificationLayer:
                     and (snapshot.get("before") or {}).get("exists")
                 )
                 for path in paths:
-                    # Reading a file first must not hide the write that follows it;
-                    # a refused write changed nothing, so the read still stands.
-                    if path in written_paths or (path in seen_paths and not success):
+                    # Reading a file first must not hide the write that follows it.
+                    if path in written_paths:
+                        continue
+                    if not success:
+                        # A refused write changed nothing: like a read, it only shows
+                        # whether the file is there.
+                        if path not in seen_paths:
+                            seen_paths.add(path)
+                            existence_checks.append(self._existence_of(path, entry))
                         continue
                     looked_at_before = path in seen_paths
                     written_paths.add(path)
