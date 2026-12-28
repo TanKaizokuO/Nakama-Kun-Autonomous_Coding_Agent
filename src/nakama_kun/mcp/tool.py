@@ -7,6 +7,7 @@ from loguru import logger
 
 from nakama_kun.ai.exceptions import GatewayRefusedError
 from nakama_kun.mcp.client import MCPClient
+from nakama_kun.safety.display import display_paused
 from nakama_kun.tools.interfaces import BaseTool, ToolResult
 
 
@@ -160,10 +161,11 @@ class MCPTool(BaseTool):
             # Non-interactive or testing fallback
             try:
                 import questionary
-                approved = await questionary.confirm(
-                    f"⚠️ Run external tool '{self.name}'?",
-                    default=False
-                ).ask_async()
+                with display_paused():
+                    approved = await questionary.confirm(
+                        f"⚠️ Run external tool '{self.name}'?",
+                        default=False
+                    ).ask_async()
                 return bool(approved)
             except Exception:
                 return False
@@ -176,37 +178,39 @@ class MCPTool(BaseTool):
         # Standard Terminal prompt
         import questionary
         from rich.console import Console
+        from rich.markup import escape
         from rich.panel import Panel
         from rich.syntax import Syntax
 
         console = getattr(self.approval_provider, "console", None) or Console()
         console.print()
 
-        title_str = f"[bold yellow]⚠️ Proposed External Action: MCP Tool '{self.name}'[/bold yellow]"
+        title_str = f"[bold yellow]⚠️ Proposed External Action: MCP Tool '{escape(self.name)}'[/bold yellow]"
         args_json = json.dumps(arguments, indent=2, ensure_ascii=False)
         args_syntax = Syntax(args_json, "json", theme="monokai", word_wrap=True)
 
-        console.print(
-            Panel(
-                args_syntax,
-                title=title_str,
-                subtitle=f"Server: {self.client.name}",
-                border_style="yellow",
-                padding=(1, 2),
+        with display_paused():
+            console.print(
+                Panel(
+                    args_syntax,
+                    title=title_str,
+                    subtitle=f"Server: {escape(self.client.name)}",
+                    border_style="yellow",
+                    padding=(1, 2),
+                )
             )
-        )
 
-        try:
-            approved = await questionary.confirm(
-                f"Do you approve executing MCP tool '{self.name}'?", default=False
-            ).ask_async()
-        except (KeyboardInterrupt, EOFError):
-            approved = False
+            try:
+                approved = await questionary.confirm(
+                    f"Do you approve executing MCP tool '{self.name}'?", default=False
+                ).ask_async()
+            except (KeyboardInterrupt, EOFError):
+                approved = False
 
-        if not approved:
-            console.print(f"[bold red]✗ External action '{self.name}' rejected by user.[/bold red]\n")
-        else:
-            console.print(f"[bold green]✓ External action '{self.name}' approved and executing.[/bold green]\n")
+            if not approved:
+                console.print(f"[bold red]✗ External action '{self.name}' rejected by user.[/bold red]\n")
+            else:
+                console.print(f"[bold green]✓ External action '{self.name}' approved and executing.[/bold green]\n")
 
         return bool(approved)
 

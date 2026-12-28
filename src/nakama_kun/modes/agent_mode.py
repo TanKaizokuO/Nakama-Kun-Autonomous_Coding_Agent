@@ -46,6 +46,7 @@ from nakama_kun.ai.services.chat_service import ChatService
 from nakama_kun.ai.token_stream import token_sink
 from nakama_kun.core.constants import APP_VERSION, Colours, NavSignal
 from nakama_kun.modes.base import BaseMode
+from nakama_kun.safety.display import pausable_live
 from nakama_kun.tools import ToolRegistry, ToolRouter, build_default_registry
 from nakama_kun.ui.console import console
 from nakama_kun.ui.menus import _MENU_STYLE
@@ -749,7 +750,7 @@ class AgentMode(BaseMode):
                     screen=True,
                     auto_refresh=True,
                     refresh_per_second=4,
-                ) as live, token_sink(_show_commentary_token):
+                ) as live, pausable_live(live), token_sink(_show_commentary_token):
                     try:
                         async for update in graph.astream(
                             initial_state, config=config, stream_mode="updates"
