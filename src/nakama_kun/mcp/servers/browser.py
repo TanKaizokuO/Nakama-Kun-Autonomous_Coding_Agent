@@ -7,7 +7,7 @@ import urllib.request
 
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("browser")
+mcp = FastMCP("browser", log_level="WARNING")  # INFO would reach the user's screen
 
 
 def _is_mock() -> bool:

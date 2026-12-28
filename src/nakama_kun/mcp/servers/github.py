@@ -8,7 +8,7 @@ import urllib.request
 
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("github")
+mcp = FastMCP("github", log_level="WARNING")  # INFO would reach the user's screen
 
 
 def _get_headers() -> dict[str, str]:

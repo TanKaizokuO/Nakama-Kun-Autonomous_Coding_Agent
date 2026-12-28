@@ -1333,3 +1333,59 @@ async def test_compiled_graph_reruns_same_validation_after_fix(
     assert all(r["dispatched"] and not r["blocked"] for r in runs)
     assert "/ len(values)\n" in (workspace / "stats.py").read_text()
 
+
+
+# ---------------------------------------------------------------------------
+# A file that was read before it was written
+# ---------------------------------------------------------------------------
+
+
+def _call(tool: str, path: str, success: bool = True, **extra: object) -> dict:
+    return {
+        "tool": tool,
+        "arguments": {"path": path},
+        "success": success,
+        "content": "",
+        **extra,
+    }
+
+
+def _existed(before: bool) -> dict:
+    return {"write_snapshot": {"before": {"exists": before}}}
+
+
+@pytest.mark.parametrize("look", ["read_file", "list_files"])
+def test_edit_of_a_file_read_first_counts_as_modified(
+    tmp_path: Path, look: str
+) -> None:
+    (tmp_path / "a.py").write_text("new")
+    report = VerificationLayer(str(tmp_path)).run(
+        _make_state([_call(look, "a.py"), _call("write_file", "a.py", **_existed(True))])
+    )
+    assert [Path(f.path).name for f in report.files_modified] == ["a.py"]
+    assert "1 file(s) modified" in report.summary
+
+
+def test_file_looked_for_and_then_created_is_not_reported_missing(
+    tmp_path: Path,
+) -> None:
+    layer = VerificationLayer(str(tmp_path))
+    before_the_write = _call("read_file", "a.py", success=False)
+    (tmp_path / "a.py").write_text("new")
+    report = layer.run(
+        _make_state(
+            [before_the_write, _call("write_file", "a.py", **_existed(False))]
+        )
+    )
+    assert [Path(f.path).name for f in report.files_created] == ["a.py"]
+    assert all(check.exists for check in report.existence_checks)
+
+
+def test_refused_write_after_a_read_is_not_a_modification(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("old")
+    refused = _call("write_file", "a.py", success=False, **_existed(True))
+    report = VerificationLayer(str(tmp_path)).run(
+        _make_state([_call("read_file", "a.py"), refused])
+    )
+    assert report.files_modified == []
+    assert len(report.existence_checks) == 1
