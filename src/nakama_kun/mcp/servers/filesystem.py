@@ -23,7 +23,7 @@ from nakama_kun.security.sensitive_paths import (
 from nakama_kun.tools.exceptions import PathEscapeError
 from nakama_kun.tools.safety import assert_writable_path, is_within_workspace
 
-mcp = FastMCP("filesystem")
+mcp = FastMCP("filesystem", log_level="WARNING")  # INFO would reach the user's screen
 
 
 def _allowed_roots() -> list[Path]:

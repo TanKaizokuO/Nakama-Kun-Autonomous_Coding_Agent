@@ -618,6 +618,7 @@ class VerificationLayer:
         command_results: list[CommandResult] = []
 
         seen_paths: set[str] = set()
+        written_paths: set[str] = set()
         last_writes: dict[str, dict[str, Any]] = {}
         if self._remote:
             for entry in tool_results:
@@ -646,8 +647,12 @@ class VerificationLayer:
                     and (snapshot.get("before") or {}).get("exists")
                 )
                 for path in paths:
-                    if path in seen_paths:
+                    # Reading a file first must not hide the write that follows it;
+                    # a refused write changed nothing, so the read still stands.
+                    if path in written_paths or (path in seen_paths and not success):
                         continue
+                    looked_at_before = path in seen_paths
+                    written_paths.add(path)
                     seen_paths.add(path)
                     # A file that existed before the write (per the snapshot
                     # captured at the write boundary) was modified, not created.
@@ -664,6 +669,11 @@ class VerificationLayer:
                         artifact, was_known = _read_file_artifact(
                             path, self._workspace_root, {path} if existed_before else set()
                         )
+                    if looked_at_before:
+                        # The check made before the write may say "missing".
+                        existence_checks = [
+                            c for c in existence_checks if c.path != artifact.path
+                        ]
                     if was_known:
                         files_modified.append(artifact)
                     else:

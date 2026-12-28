@@ -165,7 +165,8 @@ def wrap_node_with_telemetry(node_name: str, node_func: Any) -> Any:
 
     from nakama_kun.utils.telemetry import TelemetryCollector
 
-    async def wrapper(state: Any, config: RunnableConfig | None = None) -> Any:
+    # LangGraph matches this annotation as text and warns about "RunnableConfig | None".
+    async def wrapper(state: Any, config: RunnableConfig) -> Any:
         TelemetryCollector.get_instance().mark_node_running(node_name)
         
         # Log ingress indicators

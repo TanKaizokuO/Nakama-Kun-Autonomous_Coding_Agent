@@ -5,7 +5,7 @@ import sqlite3
 
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("postgres")
+mcp = FastMCP("postgres", log_level="WARNING")  # INFO would reach the user's screen
 
 
 def _is_mock() -> bool:
