@@ -2,6 +2,10 @@
 
 > **Your nakama in the terminal** — A verification-driven, terminal-first autonomous AI coding agent that plans, executes, validates, reviews, learns from failures, and reports only grounded results.
 
+![Nakama-kun in Agent Mode: the task to fix a failing test is typed, the agents work on a live dashboard, and the final report shows cart.py changed and 4 of 4 tests passed](docs/demo.gif)
+
+<sub>A real run with Claude Sonnet 5.6 as the model, with idle time trimmed. [Command, transcript and how it was recorded](docs/demo.md).</sub>
+
 [![CI](https://github.com/TanKaizokuO/Nakama-Kun-Autonomous_Coding_Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/TanKaizokuO/Nakama-Kun-Autonomous_Coding_Agent/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg?style=flat-square&logo=python)](https://www.python.org)
 [![Managed by uv](https://img.shields.io/badge/managed%20by-uv-purple.svg?style=flat-square&logo=visual-studio-code)](https://docs.astral.sh/uv/)
