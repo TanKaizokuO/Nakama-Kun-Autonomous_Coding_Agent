@@ -33,7 +33,7 @@ class AppPhase(StrEnum):
 # ---------------------------------------------------------------------------
 
 APP_NAME: str = "nakama_kun"
-APP_VERSION: str = "0.4.0"
+APP_VERSION: str = "0.5.0"
 APP_DESCRIPTION: str = "An OpenClaw-style AI Agent CLI — your nakama in the terminal."
 
 CURRENT_PHASE: AppPhase = AppPhase.PHASE_5

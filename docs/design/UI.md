@@ -135,7 +135,7 @@ The active `wakeup` command overrides the subtitle and version:
 
 ```text
 subtitle: Phase 5 . Planning Agent | <configured app name>
-version: v0.4.0
+version: v0.5.0
 ```
 
 The visual rhythm is:
@@ -304,7 +304,7 @@ Type your question, or 'exit' to return.
 Panel styling:
 
 - Title: `Ask Mode`
-- Subtitle: current version, for example `v0.4.0`
+- Subtitle: current version, for example `v0.5.0`
 - Border: bright magenta
 - Body text: bold bright magenta
 - Body alignment: centered

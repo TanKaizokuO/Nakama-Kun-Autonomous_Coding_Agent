@@ -12,7 +12,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-green.svg?style=flat-square)](LICENSE)
 [![Framework: LangGraph](https://img.shields.io/badge/framework-LangGraph-orange.svg?style=flat-square)](https://github.com/langchain-ai/langgraph)
 [![CLI: Typer](https://img.shields.io/badge/cli-Typer-9cf.svg?style=flat-square)](https://typer.tiangolo.com)
-[![Version: 0.4.0](https://img.shields.io/badge/version-0.4.0-brightgreen.svg?style=flat-square)](pyproject.toml)
+[![Version: 0.5.0](https://img.shields.io/badge/version-0.5.0-brightgreen.svg?style=flat-square)](pyproject.toml)
 
 ---
 
