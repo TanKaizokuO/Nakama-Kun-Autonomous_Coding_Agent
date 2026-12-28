@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import questionary
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
@@ -9,6 +8,7 @@ from rich.text import Text
 
 from nakama_kun.safety.display import display_paused
 from nakama_kun.safety.models import ApprovalProvider, FileChangeProposal
+from nakama_kun.safety.prompt import ask_approval, visible_text
 
 
 class TerminalApprovalProvider(ApprovalProvider):
@@ -24,12 +24,12 @@ class TerminalApprovalProvider(ApprovalProvider):
         # Determine title details based on change type
         title_str = (
             f"[bold yellow]⚠️ Proposed Change: {proposal.change_type.upper()} "
-            f"'{escape(proposal.file_path.name)}'[/bold yellow]"
+            f"'{escape(visible_text(proposal.file_path.name, keep=''))}'[/bold yellow]"
         )
 
         # Highlight the diff
         diff_syntax = Syntax(
-            proposal.diff_text,
+            visible_text(proposal.diff_text),
             "diff",
             theme="monokai",
             line_numbers=False,
@@ -39,28 +39,22 @@ class TerminalApprovalProvider(ApprovalProvider):
         with display_paused():
             self.console.print(
                 Panel(
-                    diff_syntax,
+                    # In the body, because a long title or subtitle is cut.
+                    Group(Text(f"Path: {visible_text(str(proposal.file_path), keep='')}\n"), diff_syntax),
                     title=title_str,
-                    subtitle=f"Path: {escape(str(proposal.file_path))}",
                     border_style="yellow",
                     padding=(1, 2),
                 )
             )
 
-            # Prompt for approval using questionary confirm
-            try:
-                approved = await questionary.confirm(
-                    "Do you approve applying this change?", default=False
-                ).ask_async()
-            except (KeyboardInterrupt, EOFError):
-                approved = False
+            approved = await ask_approval("Do you approve applying this change?")
 
             if not approved:
                 self.console.print("[bold red]✗ Change rejected by user.[/bold red]\n")
             else:
                 self.console.print("[bold green]✓ Change approved and applied.[/bold green]\n")
 
-        return bool(approved)
+        return approved
 
 
 class TerminalCommandApprover:
@@ -70,20 +64,13 @@ class TerminalCommandApprover:
         self.console = console or Console()
 
     async def approve_command(self, cmd: str, reason: str) -> bool:
-        from nakama_kun.tools.command_policy import redact_command
-
         with display_paused():
             self.console.print(
                 Panel(
-                    Text(redact_command(cmd)),  # as written, never read as markup
-                    title=f"[bold yellow]Command needs approval: {escape(reason)}[/bold yellow]",
+                    # The whole command, unredacted: a mask can hide a part that would run.
+                    Text(f"{visible_text(cmd)}\n\nReason: {visible_text(reason, keep='')}"),
+                    title="[bold yellow]Command needs approval[/bold yellow]",
                     border_style="yellow",
                 )
             )
-            try:
-                approved = await questionary.confirm(
-                    "Run this command?", default=False
-                ).ask_async()
-            except (KeyboardInterrupt, EOFError):
-                approved = False
-        return bool(approved)
+            return await ask_approval("Run this command?")

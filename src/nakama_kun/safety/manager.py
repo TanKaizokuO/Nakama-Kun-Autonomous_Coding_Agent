@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import io
 import os
 from pathlib import Path
 
@@ -115,8 +116,10 @@ class SafetyManager:
         self, path_str: str, original: str | None, proposed: str | None
     ) -> str:
         """Build a unified diff text block comparing original and proposed content."""
-        orig_lines = original.splitlines(keepends=True) if original is not None else []
-        prop_lines = proposed.splitlines(keepends=True) if proposed is not None else []
+        # Lines end at "\n" only. str.splitlines() also splits at "\r" and others, and the
+        # diff would then show a line that is not in the file.
+        orig_lines = io.StringIO(original or "").readlines()
+        prop_lines = io.StringIO(proposed or "").readlines()
 
         diff = difflib.unified_diff(
             orig_lines,
@@ -124,4 +127,7 @@ class SafetyManager:
             fromfile=f"a/{path_str}",
             tofile=f"b/{path_str}",
         )
-        return "".join(diff)
+        return "".join(
+            line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n"
+            for line in diff
+        )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from loguru import logger
@@ -8,7 +9,19 @@ from loguru import logger
 from nakama_kun.ai.exceptions import GatewayRefusedError
 from nakama_kun.mcp.client import MCPClient
 from nakama_kun.safety.display import display_paused
+from nakama_kun.safety.prompt import ask_approval, visible_text
 from nakama_kun.tools.interfaces import BaseTool, ToolResult
+
+_READING_VERBS = frozenset(
+    {"get", "list", "read", "search", "find", "fetch", "describe", "show", "view", "query", "count"}
+)
+_CHANGING_VERBS = frozenset(
+    {
+        "append", "apply", "commit", "copy", "deploy", "drop", "edit", "exec", "insert", "install",
+        "kill", "merge", "move", "push", "put", "rename", "replace", "reset", "restart", "revoke",
+        "set", "start", "stop", "submit", "truncate", "upload", "upsert",
+    }
+)  # fmt: skip
 
 
 def is_mutating_tool(name: str) -> bool:
@@ -31,7 +44,13 @@ def is_mutating_tool(name: str) -> bool:
         "destroy",
     ]
     name_lower = name.lower()
-    return any(p in name_lower for p in patterns)
+    if any(p in name_lower for p in patterns):
+        return True
+    # These also occur inside the names of reading tools, so they count as whole words only,
+    # and not after a reading verb (list_merge_requests).
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)
+    lowered = [word.lower() for word in words]
+    return not _READING_VERBS.intersection(lowered) and bool(_CHANGING_VERBS.intersection(lowered))
 
 
 class MCPTool(BaseTool):
@@ -160,13 +179,8 @@ class MCPTool(BaseTool):
         if self.approval_provider is None:
             # Non-interactive or testing fallback
             try:
-                import questionary
                 with display_paused():
-                    approved = await questionary.confirm(
-                        f"⚠️ Run external tool '{self.name}'?",
-                        default=False
-                    ).ask_async()
-                return bool(approved)
+                    return await ask_approval(f"⚠️ Run external tool '{self.name}'?")
             except Exception:
                 return False
 
@@ -176,7 +190,6 @@ class MCPTool(BaseTool):
             return self.approval_provider.approve
 
         # Standard Terminal prompt
-        import questionary
         from rich.console import Console
         from rich.markup import escape
         from rich.panel import Panel
@@ -185,9 +198,9 @@ class MCPTool(BaseTool):
         console = getattr(self.approval_provider, "console", None) or Console()
         console.print()
 
-        title_str = f"[bold yellow]⚠️ Proposed External Action: MCP Tool '{escape(self.name)}'[/bold yellow]"
+        title_str = f"[bold yellow]⚠️ Proposed External Action: MCP Tool '{escape(visible_text(self.name, keep=''))}'[/bold yellow]"
         args_json = json.dumps(arguments, indent=2, ensure_ascii=False)
-        args_syntax = Syntax(args_json, "json", theme="monokai", word_wrap=True)
+        args_syntax = Syntax(visible_text(args_json), "json", theme="monokai", word_wrap=True)
 
         with display_paused():
             console.print(
@@ -200,19 +213,14 @@ class MCPTool(BaseTool):
                 )
             )
 
-            try:
-                approved = await questionary.confirm(
-                    f"Do you approve executing MCP tool '{self.name}'?", default=False
-                ).ask_async()
-            except (KeyboardInterrupt, EOFError):
-                approved = False
+            approved = await ask_approval(f"Do you approve executing MCP tool '{self.name}'?")
 
             if not approved:
                 console.print(f"[bold red]✗ External action '{self.name}' rejected by user.[/bold red]\n")
             else:
                 console.print(f"[bold green]✓ External action '{self.name}' approved and executing.[/bold green]\n")
 
-        return bool(approved)
+        return approved
 
     def _format_content(self, content_blocks: list[Any] | None) -> str:
         """Helper to format various MCP content blocks into a clean output string."""

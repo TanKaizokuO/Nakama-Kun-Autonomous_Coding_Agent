@@ -53,8 +53,8 @@ class _Terminal:
     def dashboard_up(self) -> bool:
         return self.console.is_alt_screen and bool(self.console._live_stack)
 
-    def _confirm(self, question: str, default: bool) -> Any:
-        assert default is False
+    def _confirm(self, question: str, default: bool, auto_enter: bool) -> Any:
+        assert default is False and auto_enter is False
         up_when_built = self.dashboard_up()  # prompt_toolkit binds stdout here
 
         async def ask_async() -> Any:
