@@ -37,7 +37,7 @@
 *   🛡️ **Verification-Driven Execution**: Every single file modification, file creation, or command output is cross-checked against the workspace. It parses test logs (e.g. `pytest`) to verify functionality before proceeding.
 *   🧠 **In-Memory Retry System**: Remembers tool failures, validation errors, and syntax issues in the current execution loop, feeding typed failure and validation context to the planner. An identical failed call is blocked until one of its relevant workspace files changes, so a real fix can rerun the original validation command.
 *   🔒 **Retrieval Safety Guard**: Intelligently locks workspace mutations when executing pure search or retrieval tasks, ensuring zero unintended file modifications or environment writes.
-*   🔍 **Immutable Evidence Store**: Collects read segments, written contents, command outputs, and directory trees, ensuring the final output is grounded strictly in evidence to eradicate hallucinations.
+*   🔍 **Immutable Evidence Store**: Collects read segments, written contents, command outputs, and directory trees for the reviewing model. The final report's outcome, changed files and latest test result come from disk fingerprints and recorded test runs, not from the model. The model's own text is shown under a separate heading and is not fact-checked against the evidence.
 *   ⚡ **Early-Stop Execution**: For retrieval tasks that name concrete targets (files, directories, program versions), stops once successful tool evidence covers every requested target, then takes a deterministic edge to the final report. Wrong, partial or empty evidence never ends a task as success, and modifying tasks never early-stop.
 *   🔍 **Workspace Understanding**: Automatically scans repository structures, extracts code symbols (classes, functions, methods, imports) via AST parsing, models dependencies using directed graphs, and runs change impact analysis.
 *   🧠 **Long-Term Memory**: Semantically indexes goals, failures, resolutions, and preferences using SQLite and ChromaDB. It retrieves past experiences to drive planning, guide failure prevention, and enforce custom formatting/testing rules.
@@ -451,7 +451,7 @@ Applies only to supported retrieval goals with verified evidence (`orchestration
 
 ### 3. Reviewer Modes
 - **CODE_REVIEW**: Runs when files are modified. Reviews implementation sanity, styling issues, and test execution reports.
-- **RETRIEVAL_REVIEW**: Runs on retrieval queries. Ensures no redundant mutations were made, all information matches the immutable evidence store, and files are not hallucinated.
+- **RETRIEVAL_REVIEW**: Runs on retrieval queries. A reviewing model is asked whether the requested information is present in the recorded tool outputs. This is a model's judgement, not a guarantee.
 
 ### 4. MCP Approval Gating
 MCP tool calls can be configured to require explicit user approval before execution, preventing unintended side effects from external tool calls.
