@@ -13,6 +13,11 @@ does with a well-behaved (or deliberately broken) model: routing, retry memory, 
 regression evidence, not live model scores. `STRESS_TEST.md` is superseded by this benchmark and was never a
 live benchmark.
 
+**Two results, two revisions.** `RESULTS.md` is the pinned baseline from an older revision (`08cb770`): 16 of 20
+task cases and 3 of 4 fault cases. The code as of 29 December 2026 passes 20 of 20 and 4 of 4 with the second
+command above. CI runs both: the baseline must match its saved scores exactly, and the current code must complete
+the replay. Both use scripted replies, so neither says how a live model would do.
+
 ## Commands
 
 | Command | Purpose |

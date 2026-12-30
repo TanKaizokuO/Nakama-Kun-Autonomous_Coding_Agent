@@ -21,7 +21,7 @@ Because the final response node passed virtually no metrics to the LLM:
 
 ## Part 2: Enforcing Grounded Metrics
 
-To eliminate hallucinations, the final report prompt is updated to enforce strict grounding:
+To reduce made-up results, the final report prompt is updated to give the model observed data:
 - **Verification Results**: Real files created and modified that exist on disk are extracted from `VerificationReport`.
 - **Test Results**: Summed counts of passed, failed, errors, and skipped tests are aggregated from command results.
 - **Workspace Snapshot**: The final list of active workspace files is included.
@@ -69,7 +69,7 @@ To address this, we designed a robust fallback parser that operates directly on 
    - For each execution, we extract the exit code, standard output, and standard error.
    - We run these output buffers through our unit/integration test output parser (`parse_test_results`) to determine if test frameworks (like pytest or unittest) were executed, extracting their respective passed, failed, error, and skipped counts.
 
-This ensures that even without a `VerificationReport` object in `AgentState`, the final report prompt remains 100% grounded in reality.
+This ensures that even without a `VerificationReport` object in `AgentState`, the final report prompt still receives the results parsed from the commands that ran.
 
 ---
 
